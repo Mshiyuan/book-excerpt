@@ -9991,12 +9991,45 @@ $(() => {
   // 换内容 + 切换动画。
   // slide：旧内容拍一份快照，和新内容一起整页平移（旧的滑出、新的滑入），300ms 减速；
   // cube（滚筒）：两页像方块的两个面，绕各自的边转过去，结尾轻微回弹。只动 transform。
+  // 【临时诊断，发布前删除】记录最近几次界面切换的逐帧数据：帧间隔、动画进度。用于定位「先一小段再一大段」的卡顿。
+  // 只在切换后的约 1 秒内用 requestAnimationFrame 记数，不改动画本身。扩展面板「书摘」栏里可复制。
+  function swapDiag(info, getAnim) {
+    try {
+      const raf = mainWin.requestAnimationFrame;
+      if (!raf) return;
+      const rec = { ...info, at: Date.now(), frames: [] };
+      const list = (mainWin.__beSwapDiag = mainWin.__beSwapDiag || []);
+      list.push(rec);
+      while (list.length > 8) list.shift();
+      const t0 = mainWin.performance.now();
+      let last = t0;
+      const tick = () => {
+        const now = mainWin.performance.now();
+        let ct = -1;
+        try { const a = getAnim && getAnim(); if (a) ct = Math.round(Number(a.currentTime) || 0); } catch (e) {}
+        rec.frames.push([Math.round(now - t0), Math.round(now - last), ct]);
+        last = now;
+        if (now - t0 < 1000 && rec.frames.length < 200) raf(tick);
+      };
+      raf(tick);
+    } catch (e) {}
+  }
+  function swapDiagText() {
+    const list = mainWin.__beSwapDiag || [];
+    const head = { v: VERSION, ua: mainWin.navigator.userAgent, dpr: mainWin.devicePixelRatio, w: mainWin.innerWidth, h: mainWin.innerHeight,
+      panelAnim: settings.panelAnim, motionStyle: settings.motionStyle, followTheme: !!settings.followTavernTheme, mes: mainDoc.querySelectorAll('#chat .mes').length };
+    return JSON.stringify({ head, swaps: list });
+  }
   function panelSwap(container, render, dir) {
     const mode = settings.panelAnim;
+    const _dg = { mode: mode || 'fade', dir, from: (container && container.id) || '', group: '' };
+    const _dgT = mainWin.performance.now();
     let reduce = false; try { reduce = mainWin.matchMedia('(prefers-reduced-motion: reduce)').matches; } catch (e) {}
     if (!container || (mode !== 'slide' && mode !== 'cube') || reduce || typeof container.animate !== 'function') {
       render();
       playPanelSwitchAnim(container, dir);
+      _dg.renderMs = Math.round(mainWin.performance.now() - _dgT); _dg.group = typeof settingsGroup === 'string' ? settingsGroup : '';
+      swapDiag(_dg, null);
       return;
     }
     // 上一次切换还没结束：先终止它并做完收尾（否则它的收尾会在这次动画中途清掉透视 / 旋转中心，出现说不清的发涩动作）
@@ -10063,6 +10096,9 @@ $(() => {
     aNew.onfinish = done; aNew.oncancel = done;
     // 新内容很重时，渲染那一帧会很慢：动画先停在起点，等起点画出来后的下一帧再开始计时，不会一开始就跳过一截
     aNew.pause(); aOld.pause();
+    _dg.renderMs = Math.round(mainWin.performance.now() - _dgT); _dg.group = typeof settingsGroup === 'string' ? settingsGroup : '';
+    _dg.h = container.offsetHeight;
+    swapDiag(_dg, () => aNew);
     container.style.willChange = 'transform'; old.style.willChange = 'transform';
     void container.offsetHeight;
     const raf = mainWin.requestAnimationFrame || (f => setTimeout(f, 16));
@@ -10471,6 +10507,41 @@ $(() => {
     const f = tplFolders().find(x => x.id === fid);
     toast(f ? `已移到「${f.name}」` : '已移到未分类', 'success');
   }
+  // 导入模板前选文件夹：返回文件夹 id（'' = 未分类）；取消返回 null。一个文件夹都没有时不询问，直接返回 ''
+  function chooseImportFolder(count) {
+    const fs = tplFolders();
+    if (!fs.length) return Promise.resolve('');
+    return new Promise(resolve => {
+      mainDoc.getElementById('be-confirm-mask')?.remove();
+      const mask = stampGen(mainDoc.createElement('div'));
+      mask.id = 'be-confirm-mask';
+      mask.className = 'be-import-tpl-mask open';
+      const row = (v, label) => `<button class="be-btn" data-fv="${escapeHtml(v)}" style="display:block;width:100%;text-align:left;margin:0 0 6px;">${escapeHtml(label)}</button>`;
+      mask.innerHTML = `
+        <div class="be-import-tpl-box be-confirm-box">
+          <div class="be-src-title">导入到文件夹</div>
+          ${count > 1 ? `<div class="be-confirm-text">本次导入的 ${count} 个文件放入同一个文件夹。</div>` : ''}
+          <div style="max-height:46vh;overflow-y:auto;margin:10px 0 4px;">
+            ${row('', '未分类')}${fs.map(f => row(f.id, f.name)).join('')}
+          </div>
+          <div class="be-src-actions"><button class="be-btn" data-fv="__cancel">取消</button></div>
+        </div>`;
+      mainDoc.body.appendChild(mask);
+      detectAndApplyTheme();
+      const done = v => { mask.remove(); resolve(v); };
+      mask.addEventListener('click', e => {
+        if (e.target === mask) return done(null);
+        const b = e.target.closest('[data-fv]');
+        if (b) done(b.getAttribute('data-fv') === '__cancel' ? null : b.getAttribute('data-fv'));
+      });
+    });
+  }
+  // 把一批模板 key 放进文件夹（fid 为空则不动），并展开该文件夹
+  function putTemplatesInFolder(keys, fid) {
+    if (!fid || !tplFolders().some(f => f.id === fid)) return;
+    keys.forEach(k => setTemplateFolder(k, fid));
+    if (settings.tplFolderClosed && settings.tplFolderClosed[fid]) { const c = { ...settings.tplFolderClosed }; delete c[fid]; settings.tplFolderClosed = c; }
+  }
   function templateNameOf(key) {
     const e = getAllTemplateEntries().find(x => x.key === key);
     return e ? e.name : (TEMPLATES.classic.name);
@@ -10874,14 +10945,23 @@ $(() => {
       .map((p, i) => ({ name: p.name || (list.length > 1 ? `${baseName} ${i + 1}` : baseName), css: p.css }));
   }
   // 导入模板文本（文件或粘贴的内容）：排版模板 / CSS 模板 / 模板数组 / 整包都认。返回导入的个数
-  async function importTemplateTexts(entries) {
+  // opts.folder：已经选好的文件夹 id（'' = 未分类）；不传时，有文件夹就先询问放进哪个（取消 = 不导入）
+  async function importTemplateTexts(entries, opts = {}) {
     const added = [];
+    const layoutKeys = [];
     let failed = 0, layoutAdded = 0, notesRouted = 0, skipped = 0;
+    let folder = opts.folder;
+    if (folder === undefined) {
+      // 选进来的全是笔记备份时不问文件夹
+      const hasTpl = entries.some(({ text }) => { let j = null; try { j = JSON.parse(text); } catch (e) {} const k = j === null ? '' : sniffImportKind(j); return k !== 'notes' && k !== 'notes-partial'; });
+      folder = hasTpl ? await chooseImportFolder(entries.length) : '';
+      if (folder === null) return 0;
+    }
     for (const { name, text } of entries) {
       try {
         let lj = null;
         try { lj = JSON.parse(text); } catch (e) {}
-        if (isLayoutPayload(lj)) { await importLayoutPayload(lj); layoutAdded++; continue; }
+        if (isLayoutPayload(lj)) { const lt = await importLayoutPayload(lj); layoutKeys.push(`layout-${lt.id}`); layoutAdded++; continue; }
         // 选进来的是笔记备份：询问后转到笔记导入，不算作无法识别
         const kind = lj === null ? '' : sniffImportKind(lj);
         if (kind === 'notes' || kind === 'notes-partial') {
@@ -10896,6 +10976,7 @@ $(() => {
     }
     if (added.length || layoutAdded) {
       settings.customTemplates = (settings.customTemplates || []).concat(added);
+      putTemplatesInFolder(added.map(t => `custom-${t.id}`).concat(layoutKeys), folder);
       saveSettings(settings);
       injectCustomTemplateStyles();
       _tplListOpen = true;
@@ -10904,7 +10985,8 @@ $(() => {
     const n = added.length + layoutAdded;
     // 选进来的全是笔记备份（已转去笔记导入或已取消）：不再报「导入 0 个模板」
     if (!n && !failed && (notesRouted || skipped)) return 0;
-    toast(`导入 ${n} 个模板${layoutAdded ? `（其中排版 ${layoutAdded} 个）` : ''}${failed ? `，${failed} 个${entries.length > 1 ? '文件' : ''}无法识别` : ''}`, n ? 'success' : 'error');
+    const fName = (n && folder) ? (tplFolders().find(f => f.id === folder)?.name || '') : '';
+    toast(`导入 ${n} 个模板${fName ? `到「${fName}」` : ''}${layoutAdded ? `（其中排版 ${layoutAdded} 个）` : ''}${failed ? `，${failed} 个${entries.length > 1 ? '文件' : ''}无法识别` : ''}`, n ? 'success' : 'error');
     return n;
   }
   // 启动时一次性修复：v1.6.0 及以前「导入」对话框把整份文件当 CSS 存下的模板
@@ -11284,6 +11366,11 @@ $(() => {
           <label>模板名称</label>
           <input type="text" id="be-imp-name" placeholder="例如：我的模板">
         </div>
+        ${(!editing && tplFolders().length) ? `
+        <div class="be-src-field">
+          <label>文件夹</label>
+          <select id="be-imp-folder"><option value="">未分类</option>${tplFolders().map(f => `<option value="${escapeHtml(f.id)}">${escapeHtml(f.name)}</option>`).join('')}</select>
+        </div>` : ''}
         <div class="be-src-field">
           <label>CSS（选择器使用 .be-card.tpl-custom-&lt;你的 id&gt; 或 .be-card.be-custom）</label>
           <textarea id="be-imp-css" rows="10" placeholder=".be-card.be-custom { padding: 40px; }
@@ -11335,8 +11422,9 @@ $(() => {
     // （以前把整份排版 JSON 当 CSS 存下来，排版只能改 CSS，几 MB 的文本还会拖慢甚至卡住页面）
     const importOther = async (fileName, text) => {
       if (editing) { toast('这是自由排版或多个模板的文件，请在模板列表用「批量导入」', 'error'); return; }
+      const fsel = mask.querySelector('#be-imp-folder');
       close();
-      await importTemplateTexts([{ name: fileName, text }]);
+      await importTemplateTexts([{ name: fileName, text }], fsel ? { folder: fsel.value } : {});
     };
     mask.querySelector('#be-imp-file').addEventListener('click', () => {
       pickTextFiles(false, ([f]) => {
@@ -11386,6 +11474,7 @@ $(() => {
       } else {
         list.push({ id, name, css });
       }
+      if (!editing) putTemplatesInFolder([`custom-${id}`], mask.querySelector('#be-imp-folder')?.value || '');
       settings.customTemplates = list;
       saveSettings(settings);
       clearTplLivePreview();
@@ -12505,7 +12594,11 @@ $(() => {
     body.querySelector('#be-import-bundle')?.addEventListener('click', importTemplateBundle);
     body.querySelector('#be-clear-all')?.addEventListener('click', async () => {
       if (!(await beConfirm({ text: '确定清空所有笔记？此操作不可恢复。', okText: '清空' })).ok) return;
+      // 内存里的笔记一并清掉（以前只删了浏览器存储：不刷新就继续划线时，旧笔记会连同新划线一起被存回去）
+      // 数据目录里的备份和以前一样不在这里改
       mainWin.localStorage.removeItem(LS_NOTES);
+      _notesCache = null;
+      try { apiEmitSoon('note:changed', {}); } catch (e) {}
       mainDoc.querySelectorAll('.be-highlight').forEach(span => {
         const p = span.parentNode;
         while (span.firstChild) p.insertBefore(span.firstChild, span);
@@ -12916,7 +13009,7 @@ $(() => {
           if (kind === 'notes' || kind === 'notes-partial') {
             const r = await beConfirm({ title: '导入', text: '所选文件是笔记备份，不是模板包。是否按笔记导入？', okText: '按笔记导入' });
             if (r.ok) await importNotesFromObj(obj, f.name, String(fr.result));
-          } else if (kind === 'bundle') applyTemplateBundle(obj);
+          } else if (kind === 'bundle') await applyTemplateBundle(obj);
           else if (kind === 'unknown') toast('未导入：文件中没有可识别的模板、字体或配色', 'error', 5000);
           else await importTemplateTexts([{ name: f.name, text: String(fr.result) }]);
         })().catch(err => toast('导入失败：' + (err?.message || err), 'error'));
@@ -12927,7 +13020,7 @@ $(() => {
     input.click();
   }
   // 导入模板包（模板 / 字体 / 配色）：只收结构合格的条目
-  function applyTemplateBundle(obj) {
+  async function applyTemplateBundle(obj) {
         try {
           const isObj = x => x && typeof x === 'object' && !Array.isArray(x);
           const tpls = (Array.isArray(obj.templates) ? obj.templates : (Array.isArray(obj.customTemplates) ? obj.customTemplates : []))
@@ -12935,6 +13028,8 @@ $(() => {
           const fonts = (Array.isArray(obj.fonts) ? obj.fonts : []).filter(isObj);
           const colors = (Array.isArray(obj.colors) ? obj.colors : []).filter(c => isObj(c) && typeof c.bg === 'string');
           if (!tpls.length && !fonts.length && !colors.length) { toast('未导入：文件中没有可识别的模板、字体或配色', 'error', 5000); return; }
+          const folder = tpls.length ? await chooseImportFolder(tpls.length) : '';
+          if (folder === null) return;
           const newTpls = tpls.map(portableToTemplate);
           const newFonts = fonts.map(fo => ({
             id: 'f' + Date.now() + Math.random().toString(36).slice(2, 5),
@@ -12947,6 +13042,7 @@ $(() => {
           settings.customTemplates = (settings.customTemplates || []).concat(newTpls);
           settings.customFonts = (settings.customFonts || []).concat(newFonts);
           settings.customColors = (settings.customColors || []).concat(newColors);
+          putTemplatesInFolder(newTpls.map(t => `custom-${t.id}`), folder);
           saveSettings(settings);
           injectCustomTemplateStyles();
           renderSettings();
@@ -13368,7 +13464,7 @@ $(() => {
       const label = IMPORT_KIND_NAME[kind];
       const r = await beConfirm({ title: '导入', text: `所选文件是${label}，不是笔记备份。是否按${label}导入？`, okText: `按${label}导入` });
       if (!r.ok) return;
-      if (kind === 'bundle') applyTemplateBundle(obj);
+      if (kind === 'bundle') await applyTemplateBundle(obj);
       else await importTemplateTexts([{ name: fileName, text }]);
       return;
     }
@@ -16492,6 +16588,9 @@ $(() => {
             <div class="menu_button menu_button_icon" data-be-act="export"><i class="fa-solid fa-file-export"></i><span>导出全部数据</span></div>
             <div class="menu_button menu_button_icon" data-be-act="check"><i class="fa-solid fa-stethoscope"></i><span>检查数据</span></div>
           </div>
+          <div class="flex-container">
+            <div class="menu_button menu_button_icon" data-be-act="diag"><i class="fa-solid fa-gauge"></i><span>复制切换动效诊断（测试版临时）</span></div>
+          </div>
           <small>书摘 v${VERSION}。「书摘笔记」打不开时，可在这里导出数据或检查数据。</small>
         </div>`;
       box.addEventListener('click', e => {
@@ -16502,6 +16601,12 @@ $(() => {
         else if (act === 'settings') { try { openPanel('settings'); } catch (err) { toast('设置页打开失败：' + errBrief(err), 'error', 20000); } }
         else if (act === 'export') exportRawData();
         else if (act === 'check') runDataCheck();
+        else if (act === 'diag') {
+          const txt = swapDiagText();
+          if (!(mainWin.__beSwapDiag || []).length) { toast('还没有记录：先在书摘设置页切换几次分类，再回来点这里', 'info', 6000); return; }
+          const fallback = () => { try { triggerDownload(new Blob([txt], { type: 'text/plain' }), '书摘动效诊断.txt'); toast('无法写入剪贴板，已改为下载文件', 'info', 5000); } catch (e2) { toast('复制失败', 'error'); } };
+          try { mainWin.navigator.clipboard.writeText(txt).then(() => toast('已复制，可直接粘贴发送', 'success', 4000), fallback); } catch (e2) { fallback(); }
+        }
       });
       host.appendChild(box);
       return true;
