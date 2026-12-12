@@ -9225,18 +9225,23 @@ $(() => {
       const src = [card, ...card.querySelectorAll('*')];
       const dst = [clone, ...clone.querySelectorAll('*')];
       const n = Math.min(src.length, dst.length);
+      // 先全部读完，再统一写。以前读一个写一个：每次写都让整个酒馆页面重算一遍样式，摘录段落多时界面卡住。
+      const todo = [];
       for (let i = 0; i < n; i++) {
         const a = src[i], b = dst[i];
         if (a.tagName !== b.tagName) break;
         const ca = mainWin.getComputedStyle(a), cb = mainWin.getComputedStyle(b);
         const ff = cb.fontFamily, fw = cb.fontWeight;
-        let touched = false;
-        if (ff && ca.fontFamily !== ff) {
+        const needFf = !!ff && ca.fontFamily !== ff, needFw = !!fw && ca.fontWeight !== fw;
+        if (needFf || needFw) todo.push([a, needFf ? ff : '', needFw ? fw : '']);
+      }
+      for (const [a, ff, fw] of todo) {
+        if (ff) {
           if (!a.hasAttribute('data-be-fshield') && a.style.fontFamily) a.setAttribute('data-be-ff', a.style.fontFamily);
-          a.style.setProperty('font-family', ff, 'important'); touched = true;
+          a.style.setProperty('font-family', ff, 'important');
         }
-        if (fw && ca.fontWeight !== fw) { a.style.setProperty('font-weight', fw, 'important'); touched = true; }
-        if (touched) a.setAttribute('data-be-fshield', '1');
+        if (fw) a.style.setProperty('font-weight', fw, 'important');
+        a.setAttribute('data-be-fshield', '1');
       }
     } catch (e) {
       console.warn('[BookExcerpt] shieldCardFonts failed:', e);
@@ -9482,6 +9487,63 @@ $(() => {
   }
   // 把 canvas 编码成 Blob：优先 toBlob（异步、后台编码，不阻塞主线程；避免巨大 base64 字符串
   // 与逐字节循环造成的页面卡死）。toBlob 不可用/返回 null 时回退同步 toDataURL。
+  // 这个浏览器能不能创建这么大的画布。各浏览器上限不同（iOS 尤其低），而且超限时不报错、只给一张空图，
+  // 所以实际建一个、在最远的角上画一个点再读回来。
+  function canvasFits(w, h) {
+    w = Math.ceil(w); h = Math.ceil(h);
+    if (!(w >= 1) || !(h >= 1) || w > 65535 || h > 65535 || w * h > 268435456) return false;
+    let c = null;
+    try {
+      c = mainDoc.createElement('canvas');
+      c.width = w; c.height = h;
+      const x = c.getContext('2d');
+      if (!x) return false;
+      x.fillStyle = '#000';
+      x.fillRect(w - 1, h - 1, 1, 1);
+      return x.getImageData(w - 1, h - 1, 1, 1).data[3] !== 0;
+    } catch (e) { return false; }
+    finally { if (c) { try { c.width = c.height = 0; } catch (e) {} } }
+  }
+  // 按卡片尺寸（CSS 像素）和清晰度倍率，算出能不能一张导出；不能时给出两条出路：
+  //   lower  —— 能一张导出的最高倍率（0 = 降到 ×1 也不行）
+  //   sliceH —— 保持倍率时每张图最高多少 CSS 像素（0 = 切也不行）
+  function planExport(w, h, dpr) {
+    const m = 1.04;   // 导出时的排版高度可能比预览略高，留一点余量
+    const fits = (s, hh) => canvasFits(w * s * m, hh * s * m);
+    if (fits(dpr, h)) return { ok: true, lower: 0, sliceH: 0 };
+    let lower = 0;
+    for (let k = dpr - 1; k >= 1; k--) if (fits(k, h)) { lower = k; break; }
+    let sliceH = 0;
+    for (let n = 2; n <= 40; n++) { const sh = Math.ceil(h / n); if (fits(dpr, sh)) { sliceH = sh; break; } }
+    return { ok: false, lower, sliceH };
+  }
+  // 分多张导出时在哪里切：每张不超过 maxH，切口向上挪到不压住任何一行字 / 图片的位置
+  function exportCutPoints(root, totalH, maxH) {
+    let rects = [];
+    try {
+      const top0 = root.getBoundingClientRect().top;
+      const r = root.ownerDocument.createRange();
+      r.selectNodeContents(root);
+      rects = Array.from(r.getClientRects()).map(q => [q.top - top0, q.bottom - top0]).filter(q => q[1] - q[0] > 1 && q[1] - q[0] < maxH * 0.5);
+    } catch (e) {}
+    const cuts = [];
+    let start = 0;
+    while (totalH - start > maxH && cuts.length < 80) {
+      // 剩下的平均分，免得最后剩一张只有几十像素的小图
+      const left = Math.ceil((totalH - start) / maxH);
+      let y = start + Math.min(maxH, Math.ceil((totalH - start) / left));
+      for (let k = 0; k < 8; k++) {
+        const hit = rects.filter(q => q[0] < y && q[1] > y);
+        if (!hit.length) break;
+        y = Math.floor(Math.min(...hit.map(q => q[0]))) - 1;
+      }
+      if (y <= start + maxH * 0.3) y = start + Math.min(maxH, Math.ceil((totalH - start) / left));   // 找不到空隙：直接切
+      cuts.push(y);
+      start = y;
+    }
+    cuts.push(totalH);
+    return cuts;
+  }
   function canvasToImage(canvas, mime) {
     return new Promise((resolve) => {
       if (canvas.toBlob) {
@@ -9499,13 +9561,13 @@ $(() => {
 
   // 弹图保存：全屏浮层展示成品图（data: URL 内联，不导航不下载），手机长按存相册、电脑右键另存。
   // 供「保存方式=弹图长按」以及下载路径失败时的自动兜底使用。每次全新创建，无常驻监听。
-  function showImagePopup(dataUrl) {
+  function showImagePopup(dataUrl, opts = {}) {
     const old = mainDoc.getElementById('be-imgpop');
     if (old) { try { old.remove(); } catch (e) {} }
     const pop = stampGen(mainDoc.createElement('div'));
     pop.id = 'be-imgpop';
     pop.innerHTML = `
-      <div class="be-imgpop-tip">长按图片保存到相册 · 电脑右键另存为</div>
+      <div class="be-imgpop-tip">${opts.tip ? escapeHtml(opts.tip) + ' · ' : ''}长按图片保存到相册 · 电脑右键另存为</div>
       <img alt="书摘图片">
       <button class="be-btn" id="be-imgpop-close">关闭</button>
     `;
@@ -9516,6 +9578,7 @@ $(() => {
     const close = () => {
       try { pop.remove(); } catch (e) {}
       if (blobUrl) { try { mainWin.URL.revokeObjectURL(blobUrl); } catch (e) {} blobUrl = ''; }
+      if (opts.onClose) { const f = opts.onClose; opts.onClose = null; try { f(); } catch (e) {} }
     };
     pop.addEventListener('click', (e) => { if (e.target === pop) close(); });
     pop.querySelector('#be-imgpop-close').addEventListener('click', close);
@@ -9681,9 +9744,27 @@ $(() => {
     return { faces: faces.join('\n'), links: [...links], families: [...families] };
   }
 
-  async function renderInSandbox(card, bg, dpr, h2c) {
+  // parts = { sliceH, onPart(canvas, i, n) }：分多张导出，每张最高 sliceH（CSS 像素），逐张交给 onPart，此时返回 null
+  // 导出进行到哪一步（失败 / 超时提示里带上，用户反馈时能直接说出位置）；_exportRun 是这一次导出的编号，
+  // 超时后编号作废：还在后台跑的那次在下一个检查点自行停下，不再占着界面
+  let _exportStage = '';
+  let _exportRun = 0;
+  let _exportIframe = null;
+  function exportStep(name, run) {
+    if (run && run !== _exportRun) throw new Error('已中止');
+    _exportStage = name;
+  }
+  function abortExport() {
+    _exportRun++;
+    try { _exportIframe && _exportIframe.remove(); } catch (e) {}
+    _exportIframe = null;
+  }
+  async function renderInSandbox(card, bg, dpr, h2c, parts) {
+    const run = _exportRun;
+    exportStep('准备卡片', run);
     ensureFullStyle();
     const iframe = mainDoc.createElement('iframe');
+    _exportIframe = iframe;
     iframe.setAttribute('aria-hidden', 'true');
     // 导出宽度：优先用用户设定的整体宽度（竖屏排版），否则回退到卡片实际宽度
     const cardW = Math.max(Number(settings.cardWidth) || card.offsetWidth || 440, 280);
@@ -9779,12 +9860,16 @@ $(() => {
       // 跨行高亮按行拆开（要在排好版之后量，且在上面按元素顺序冻结样式之后，拆完元素顺序就对不上了）
       try { void cardClone.offsetHeight; splitCardHlForExport(cardClone); } catch (e) {}
       // 在 clone 上把头像换成清晰 <img>（不影响主文档预览）
+      exportStep('处理头像', run);
       await processAvatarInClone(cardClone, idoc, dpr);
+      exportStep('处理排版图片', run);
       await processLayImagesInClone(cardClone, dpr);
+      exportStep('排版', run);
       // 宽度变化会改变高度，重排后按内容真实高度调整 iframe（h2c 按元素尺寸截，留足空间即可）
       // 设备卡顿/长文本下 16ms 不一定够一次真实重排，适当加长
       await new Promise(r => setTimeout(r, 32));
       iframe.style.height = (cardClone.scrollHeight + 4) + 'px';
+      exportStep('加载字体', run);
       // 等字体（iframe 自己的字体加载）：慢网/自定义字体首次加载可能来不及，适当放宽超时给更多机会加载完，
       // 超时仍继续（不阻塞保存），只是尽量减少"极少数环境下用了 fallback 字体导致排版跟预览不一致"的概率
       try {
@@ -9801,23 +9886,43 @@ $(() => {
       } catch (e) {}
       // 再让浏览器布局/绘制一帧（设备卡顿/长文本下 16ms 不一定够一次真实重排，适当加长）
       await new Promise(r => setTimeout(r, 32));
-      const canvas = await h2c(cardClone, {
+      exportStep('绘制图片', run);
+      const h2cOpts = {
         backgroundColor: bg,
         scale: dpr,
         useCORS: true,
-        allowTaint: true,
+        allowTaint: !_exportNoTaint,
         imageTimeout: 0,
         logging: false,
         // 用 iframe 自身 window/document（关键：避免 h2c 用主文档样式）
         windowWidth: cardClone.scrollWidth,
         windowHeight: cardClone.scrollHeight
-      });
+      };
+      if (parts && parts.sliceH > 0) {
+        const cw = cardClone.offsetWidth;
+        const cuts = exportCutPoints(cardClone, cardClone.scrollHeight, Math.floor(parts.sliceH * 1.03));   // 1.03：planExport 试画布时已留了 4% 余量
+        for (let i = 0; i < cuts.length; i++) {
+          const y0 = i ? cuts[i - 1] : 0;
+          exportStep(`绘制第 ${i + 1} / ${cuts.length} 张`, run);
+          const part = await h2c(cardClone, { ...h2cOpts, x: 0, y: y0, width: cw, height: cuts[i] - y0 });
+          exportStep(`保存第 ${i + 1} / ${cuts.length} 张`, run);
+          await parts.onPart(part, i, cuts.length);
+        }
+        return null;
+      }
+      const canvas = await h2c(cardClone, h2cOpts);
       return canvas;
     } finally {
       try { iframe.remove(); } catch (e) {}
+      if (_exportIframe === iframe) _exportIframe = null;
     }
   }
 
+  // 导出时卡片里有跨域且不带许可的图片（头像、模板贴图）会让画布无法导出（Chrome 报 tainted，Safari / TT 报 The operation is insecure）。
+  // 遇到后省略这类图片自动重新生成一次：_exportNoTaint 让截图库不画它们，_exportRetry 带上第一次已选好的清晰度 / 分张方式。
+  let _exportNoTaint = false;
+  let _exportRetry = null;
+  const TAINT_RE = /tainted|SecurityError|cross-origin|insecure/i;
   async function saveAsImage() {
     const card = mainDoc.getElementById('be-card');
     if (!card) return;
@@ -9832,31 +9937,95 @@ $(() => {
     await new Promise(r => setTimeout(r, 32));
     await new Promise(r => setTimeout(r, 0));
 
+    // 摘录过长：按当前清晰度超出这个浏览器单张图片的尺寸上限时，先问怎么导出（以前是导出一张空图还提示成功）
+    let dprUse = Math.max(2, Math.min(5, Number(settings.exportScale) || 2));
+    let sliceH = 0;
+    const retry = _exportRetry;
+    _exportRetry = null;
+    _exportNoTaint = !!retry;
+    if (retry) { dprUse = retry.dprUse; sliceH = retry.sliceH; }
+    else try {
+      const pw = card.offsetWidth || 1;
+      const ew = Number(settings.cardWidth) > 0 ? Number(settings.cardWidth) : pw;
+      const eh = card.scrollHeight * Math.max(1, pw / ew);
+      const plan = planExport(ew, eh, dprUse);
+      if (!plan.ok) {
+        if (!plan.lower && !plan.sliceH) { toast('摘录过长，超出此浏览器的图片尺寸上限，无法生成图片', 'error', 6000); btn.textContent = oldText; btn.disabled = false; return; }
+        const options = [];
+        if (plan.lower) options.push({ v: 'lower', label: `降为 ×${plan.lower}，导出一张`, primary: true });
+        if (plan.sliceH) options.push({ v: 'split', label: `保持 ×${dprUse}，分成约 ${Math.ceil(eh / plan.sliceH)} 张`, primary: !plan.lower });
+        const pick = await beChoose({ title: '摘录过长', text: `按当前清晰度（×${dprUse}）生成的图片超出此浏览器单张图片的尺寸上限。`, options, stack: true });
+        if (!pick.v) { btn.textContent = oldText; btn.disabled = false; return; }
+        if (pick.v === 'lower') dprUse = plan.lower; else sliceH = plan.sliceH;
+      }
+    } catch (e) { console.warn('[BookExcerpt] planExport failed:', e); }
+    const partsGuess = sliceH ? Math.ceil(card.scrollHeight / sliceH) + 1 : 1;
+    const renderMs = 15000 * partsGuess;
+
+    _exportRun++;
+    _exportStage = '准备';
+    let timedOut = false;
     const safetyTimer = setTimeout(() => {
       if (btn.disabled) {
+        timedOut = true;
         btn.textContent = oldText;
         btn.disabled = false;
-        toast('生成超时，请重试', 'error');
+        toast(`生成超时（停在：${_exportStage || '未知步骤'}），已中止，请重试`, 'error', 7000);
+        abortExport();
       }
-    }, 30000);
+    }, 15000 + renderMs);
 
     try {
       const tplBg = resolveColors().bg;
       const ts = new Date();
       const fname = `书摘_${ts.getFullYear()}${String(ts.getMonth()+1).padStart(2,'0')}${String(ts.getDate()).padStart(2,'0')}_${String(ts.getHours()).padStart(2,'0')}${String(ts.getMinutes()).padStart(2,'0')}.png`;
+      _exportStage = '预加载';
       try { await withTimeout(warmupForSave(), 3000, '预热'); } catch (e) {}
       // 导出清晰度不再跟随 devicePixelRatio 封顶在 2x——很多手机 dpr>=3，旧逻辑白白扔掉三分之一分辨率，
       // 改成纯粹的用户可选倍率（「字号」抽屉里的"清晰度"），默认 2 跟旧逻辑大多数场景观感一致
-      const dpr = Math.max(2, Math.min(5, Number(settings.exportScale) || 2));
+      const dpr = dprUse;
 
       try {
+        _exportStage = '加载截图库';
         const h2c = await withTimeout(loadH2C(), 8000, '加载截图库');
+        if (sliceH) {
+          // 分多张：逐张生成、逐张保存（不同时占着几张大画布）
+          const popup = settings.saveMode === 'popup';
+          const urls = [];
+          let saved = 0, total = 0;
+          await withTimeout(renderInSandbox(card, tplBg, dpr, h2c, { sliceH, onPart: async (cv, i, n) => {
+            total = n;
+            if (!cv || !cv.width || !cv.height) throw new Error('图片超出此浏览器的尺寸上限');
+            const pname = fname.replace(/\.png$/, `_${i + 1}.png`);
+            if (popup) { urls.push(cv.toDataURL('image/png')); }
+            else {
+              const img = await canvasToImage(cv, 'image/png');
+              if (isBlobLike(img) && !(img.size > 0)) throw new Error('图片超出此浏览器的尺寸上限');
+              let ok = false;
+              try { ok = triggerDownload(img, pname); } catch (e) { ok = false; }
+              if (!ok) urls.push(typeof img === 'string' ? img : cv.toDataURL('image/png')); else saved++;
+              await new Promise(r => setTimeout(r, 350));   // 连续下载之间留个间隔，免得被浏览器合并或拦掉
+            }
+            try { cv.width = cv.height = 0; } catch (e) {}
+          } }), renderMs, '生成图片');
+          if (urls.length) {
+            const showAt = (k) => { if (k < urls.length) showImagePopup(urls[k], { tip: `第 ${k + 1} / ${urls.length} 张`, onClose: () => showAt(k + 1) }); };
+            showAt(0);
+            if (!popup) toast('下载未能触发，已自动切换为弹图，请长按保存', 'info');
+          }
+          if (saved) toast(`已保存 ${saved} 张图片`, 'success');
+          try { apiEmit('card:saved', { fileName: fname, mode: popup ? 'popup' : 'download', parts: total }); } catch (e) {}
+          return;
+        }
         // iframe 沙箱渲染 —— 主提速点；头像在 sandbox clone 内单独处理
         let canvas;
         try {
           canvas = await withTimeout(renderInSandbox(card, tplBg, dpr, h2c), 15000, '生成图片');
         } catch (eSandbox) {
           console.warn('[BookExcerpt] 沙箱渲染失败，退回主文档:', eSandbox);
+          if (timedOut) throw eSandbox;
+          abortExport();   // 沙箱那次如果还在后台跑，让它停下
+          _exportStage = '备用方式绘制';
           // 兜底：在主文档离屏 clone 上跑，clone 里同样把头像换成清晰 <img>，
           // 避免兜底路径直接截 background-image 头像导致清晰度下降
           const clone = card.cloneNode(true);
@@ -9874,7 +10043,7 @@ $(() => {
               backgroundColor: tplBg,
               scale: dpr,
               useCORS: true,
-              allowTaint: true,
+              allowTaint: !_exportNoTaint,
               imageTimeout: 0,
               logging: false
             }), 15000, '生成图片');
@@ -9882,6 +10051,10 @@ $(() => {
             try { clone.remove(); } catch (e) {}
           }
         }
+        if (timedOut) return;
+        if (!canvas || !canvas.width || !canvas.height) throw new Error('图片超出此浏览器的尺寸上限');
+        _exportStage = '保存图片';
+        const scaleNote = dpr !== Math.max(2, Math.min(5, Number(settings.exportScale) || 2)) ? `（清晰度 ×${dpr}）` : '';
         if ((settings.saveMode === 'popup')) {
           // 弹图长按模式：不走下载器（部分内嵌浏览器无视 <a download> / 下载管理器拒收 blob:）
           const dataUrl = canvas.toDataURL('image/png');
@@ -9890,11 +10063,13 @@ $(() => {
           try { apiEmit('card:saved', { fileName: fname, mode: 'popup' }); } catch (e) {}
         } else {
           const img = await canvasToImage(canvas, 'image/png');
+          // 超出画布上限时浏览器不报错，只给一个空文件：不能当成功
+          if (isBlobLike(img) && !(img.size > 0)) throw new Error('图片超出此浏览器的尺寸上限');
           let ok = false;
           try { ok = triggerDownload(img, fname); } catch (e) { ok = false; }
           if (ok) {
             try { canvas.width = canvas.height = 0; } catch (e) {}
-            toast('已保存图片', 'success');
+            toast('已保存图片' + scaleNote, 'success');
             try { apiEmit('card:saved', { fileName: fname, mode: 'download' }); } catch (e) {}
           } else {
             // 下载路径彻底走不通 → 自动降级弹图，别再假报成功
@@ -9906,12 +10081,18 @@ $(() => {
         }
       } catch (e2) {
         console.error('[BookExcerpt] 截图失败:', e2);
-        toast('保存失败：' + fmtErr(e2), 'error');
+        if (timedOut) { /* 超时提示已经给过 */ }
+        else if (!retry && TAINT_RE.test(String((e2 && e2.name) || '') + ' ' + String((e2 && e2.message) || e2))) _exportRetry = { dprUse, sliceH };
+        else toast(`保存失败（停在：${_exportStage || '未知步骤'}）：` + fmtErr(e2), 'error', 7000);
       }
     } finally {
       clearTimeout(safetyTimer);
-      btn.textContent = oldText;
-      btn.disabled = false;
+      _exportNoTaint = false;
+      if (!timedOut) { btn.textContent = oldText; btn.disabled = false; }
+    }
+    if (_exportRetry) {
+      toast('卡片中有图片受跨域限制，无法画入导出图。已省略这些图片重新生成', 'info', 7000);
+      return saveAsImage();
     }
   }
 
@@ -10507,10 +10688,9 @@ $(() => {
     const f = tplFolders().find(x => x.id === fid);
     toast(f ? `已移到「${f.name}」` : '已移到未分类', 'success');
   }
-  // 导入模板前选文件夹：返回文件夹 id（'' = 未分类）；取消返回 null。一个文件夹都没有时不询问，直接返回 ''
+  // 导入模板前选文件夹：返回文件夹 id（'' = 未分类）；取消返回 null。可以当场新建文件夹
   function chooseImportFolder(count) {
     const fs = tplFolders();
-    if (!fs.length) return Promise.resolve('');
     return new Promise(resolve => {
       mainDoc.getElementById('be-confirm-mask')?.remove();
       const mask = stampGen(mainDoc.createElement('div'));
@@ -10522,7 +10702,7 @@ $(() => {
           <div class="be-src-title">导入到文件夹</div>
           ${count > 1 ? `<div class="be-confirm-text">本次导入的 ${count} 个文件放入同一个文件夹。</div>` : ''}
           <div style="max-height:46vh;overflow-y:auto;margin:10px 0 4px;">
-            ${row('', '未分类')}${fs.map(f => row(f.id, f.name)).join('')}
+            ${row('', '未分类')}${fs.map(f => row(f.id, f.name)).join('')}${row('__new', '＋ 新建文件夹')}
           </div>
           <div class="be-src-actions"><button class="be-btn" data-fv="__cancel">取消</button></div>
         </div>`;
@@ -10532,7 +10712,16 @@ $(() => {
       mask.addEventListener('click', e => {
         if (e.target === mask) return done(null);
         const b = e.target.closest('[data-fv]');
-        if (b) done(b.getAttribute('data-fv') === '__cancel' ? null : b.getAttribute('data-fv'));
+        if (!b) return;
+        const v = b.getAttribute('data-fv');
+        if (v === '__cancel') return done(null);
+        if (v !== '__new') return done(v);
+        // 新建：建好就直接用它；输入框里取消则回到选择框
+        mask.remove();
+        createTplFolder().then(id => {
+          if (id) { saveSettings(settings); resolve(id); }
+          else chooseImportFolder(count).then(resolve);
+        });
       });
     });
   }
@@ -11366,10 +11555,13 @@ $(() => {
           <label>模板名称</label>
           <input type="text" id="be-imp-name" placeholder="例如：我的模板">
         </div>
-        ${(!editing && tplFolders().length) ? `
+        ${!editing ? `
         <div class="be-src-field">
           <label>文件夹</label>
-          <select id="be-imp-folder"><option value="">未分类</option>${tplFolders().map(f => `<option value="${escapeHtml(f.id)}">${escapeHtml(f.name)}</option>`).join('')}</select>
+          <div style="display:flex;gap:8px;align-items:center;">
+            <select id="be-imp-folder" style="flex:1;min-width:0;"><option value="">未分类</option>${tplFolders().map(f => `<option value="${escapeHtml(f.id)}">${escapeHtml(f.name)}</option>`).join('')}</select>
+            <button type="button" class="be-mini-btn" id="be-imp-folder-new">新建</button>
+          </div>
         </div>` : ''}
         <div class="be-src-field">
           <label>CSS（选择器使用 .be-card.tpl-custom-&lt;你的 id&gt; 或 .be-card.be-custom）</label>
@@ -11418,6 +11610,18 @@ $(() => {
       disableClassInspector();
     };
     mask.querySelector('#be-imp-cancel').addEventListener('click', close);
+    mask.querySelector('#be-imp-folder-new')?.addEventListener('click', async () => {
+      const id = await createTplFolder();
+      if (!id) return;
+      saveSettings(settings);
+      const sel = mask.querySelector('#be-imp-folder');
+      const f = tplFolders().find(x => x.id === id);
+      if (!sel || !f) return;
+      const o = mainDoc.createElement('option');
+      o.value = f.id; o.textContent = f.name;
+      sel.appendChild(o);
+      sel.value = f.id;
+    });
     // 不是单个 CSS 模板的 JSON（自由排版 / 多个模板 / 整包）：不往 CSS 框里填，直接按批量导入处理
     // （以前把整份排版 JSON 当 CSS 存下来，排版只能改 CSS，几 MB 的文本还会拖慢甚至卡住页面）
     const importOther = async (fileName, text) => {
@@ -16443,7 +16647,7 @@ $(() => {
       });
     });
   }
-  function beChoose({ title = '', text = '', options = [], remember = '' } = {}) {
+  function beChoose({ title = '', text = '', options = [], remember = '', stack = false } = {}) {
     return new Promise(resolve => {
       mainDoc.getElementById('be-confirm-mask')?.remove();
       const mask = stampGen(mainDoc.createElement('div'));
@@ -16454,9 +16658,9 @@ $(() => {
           ${title ? `<div class="be-src-title">${escapeHtml(title)}</div>` : ''}
           ${text ? `<div class="be-confirm-text">${escapeHtml(text)}</div>` : ''}
           ${remember ? `<label class="be-confirm-remember"><input type="checkbox" id="be-confirm-remember"> ${escapeHtml(remember)}</label>` : ''}
-          <div class="be-src-actions">
+          <div class="be-src-actions"${stack ? ' style="flex-direction:column-reverse;align-items:stretch;gap:8px;"' : ''}>
             <button class="be-btn" data-v="">取消</button>
-            ${options.map(o => `<button class="be-btn ${o.primary ? 'primary' : ''}" data-v="${escapeHtml(o.v)}">${escapeHtml(o.label)}</button>`).join('')}
+            ${(stack ? options.slice().reverse() : options).map(o => `<button class="be-btn ${o.primary ? 'primary' : ''}" data-v="${escapeHtml(o.v)}">${escapeHtml(o.label)}</button>`).join('')}
           </div>
         </div>`;
       mainDoc.body.appendChild(mask);
