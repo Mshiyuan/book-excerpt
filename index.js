@@ -7,6 +7,7 @@ $(() => {
   const VERSION = '1.6.2';
   const LS_SETTINGS = `${SCRIPT_ID}:settings`;
   const LS_NOTES = `${SCRIPT_ID}:notes`;
+  const LS_QUAR = `${SCRIPT_ID}:quarantine`;   // 隔离区：格式异常、从笔记 / 模板里移出来的数据
   // 本次脚本实例的代号。酒馆助手可能在不刷新页面的情况下重建脚本 iframe（热更新/切聊天等），
   // 旧 iframe realm 一死，父文档里常驻 UI 绑的旧监听器就会静默失效（闭包里的 setTimeout 永远不回调）。
   // 所有常驻父文档的 UI 都打上 data-be-gen 标记：发现标记不是本实例就拆掉重建，杜绝"僵尸监听器"。
@@ -297,6 +298,10 @@ $(() => {
         s._defaults150b = true;
       }
       delete s.selectMode;
+      // 这几项各处直接当数组遍历：类型不对（数据损坏、导错文件）时归为空数组，去掉其中不是对象的条目
+      ['customTemplates', 'customFonts', 'customColors', 'layoutTemplates'].forEach(k => {
+        s[k] = Array.isArray(s[k]) ? s[k].filter(x => x && typeof x === 'object' && !Array.isArray(x)) : [];
+      });
       // 迁移结果立刻写回，否则用户没改过设置时每次加载都会重新迁移一遍（会覆盖掉之后的手动选择）
       if (!parsed._scaleDefault3 || !parsed._defaults150b) {
         try { mainWin.localStorage.setItem(LS_SETTINGS, JSON.stringify(s)); } catch (e) {}
@@ -666,6 +671,7 @@ $(() => {
   }
   // 内存缓存：避免 localStorage 写失败时全链路雪崩（点划线没反应、笔记本空白）
   let _notesCache = null;
+  let _quarQuiet = false;   // 「检查数据」自己汇总提示，期间 loadNotes 不再单独提示
   let _storageWarned = false;
   function loadNotes() {
     if (_notesCache) return _notesCache;
@@ -680,12 +686,66 @@ $(() => {
         toast('笔记读取失败，可能是数据损坏或存储权限被禁用', 'error');
       }
     }
-    Object.values(raw).forEach(ch => {
-      if (!ch || !Array.isArray(ch.items)) return;
-      ch.items.forEach(migrateNote);
-    });
+    // 结构不合格的条目（例如把模板文件当笔记导入后混进来的 name / css）移到隔离区，不参与显示和统计。
+    // 以前这类条目留在笔记数据里，之后各处按 notes[k].items 读取时报错，书摘笔记打不开。
+    const san = sanitizeNotesObj(raw);
+    const badKeys = Object.keys(san.bad);
+    if (badKeys.length || san.dropped) {
+      // 先写隔离区，写成功才把清洗后的笔记落盘（隔离区写不进去时只在本次会话里清洗，原数据不动，不丢东西）
+      if (!badKeys.length || quarantineAdd('notes', san.bad)) {
+        try { mainWin.localStorage.setItem(LS_NOTES, JSON.stringify(san.clean)); } catch (e) {}
+        try { scheduleMirror('notes'); } catch (e) {}
+      }
+      if (badKeys.length && !_quarQuiet) { try { toast(`检测到 ${badKeys.length} 项格式异常的笔记数据，已移入隔离区（设置 → 通用 → 数据）`, 'warning', 8000); } catch (e) {} }
+    }
+    raw = san.clean;
+    Object.values(raw).forEach(ch => { ch.items.forEach(migrateNote); });
     _notesCache = raw;
     return raw;
+  }
+  // 一个角色分组合格的最低要求：是对象，且带 items 数组
+  function isCharGroup(v) { return !!v && typeof v === 'object' && !Array.isArray(v) && Array.isArray(v.items); }
+  // 清洗一份笔记对象：返回 { clean: 合格的分组, bad: {键: 原值} 不合格的条目, dropped: 分组里去掉的非对象条目数 }
+  function sanitizeNotesObj(raw) {
+    const clean = {}, bad = {};
+    let dropped = 0;
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+      if (raw != null) bad._root = raw;
+      return { clean, bad, dropped };
+    }
+    Object.keys(raw).forEach(k => {
+      const v = raw[k];
+      if (!isCharGroup(v)) { bad[k] = v; return; }
+      const items = v.items.filter(it => it && typeof it === 'object' && !Array.isArray(it));
+      if (items.length !== v.items.length) { dropped += v.items.length - items.length; v.items = items; }
+      items.forEach(it => {
+        if (typeof it.text !== 'string') it.text = it.text == null ? '' : String(it.text);
+        if (it.id == null || it.id === '') it.id = 'n' + Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
+      });
+      if (v.name != null && typeof v.name !== 'string') v.name = String(v.name);
+      clean[k] = v;
+    });
+    return { clean, bad, dropped };
+  }
+  // 隔离区：[{src:'notes'|'template', key, value, at}]，只存不读进功能里；设置 → 通用 → 数据 可导出或删除
+  function loadQuarantine() {
+    try { const a = JSON.parse(mainWin.localStorage.getItem(LS_QUAR) || '[]'); return Array.isArray(a) ? a : []; } catch (e) { return []; }
+  }
+  function quarantineAdd(src, badMap) {
+    const list = loadQuarantine();
+    const at = Date.now();
+    Object.keys(badMap).forEach(k => list.push({ src, key: k, value: badMap[k], at }));
+    try { mainWin.localStorage.setItem(LS_QUAR, JSON.stringify(list)); return true; }
+    catch (e) { console.warn('[书摘] 隔离区写入失败', e); return false; }
+  }
+  // 严格保存：写不进浏览器存储就返回 false，且不改内存里的笔记（导入用，避免「提示存储已满但内存里已经合并」）
+  function saveNotesStrict(n) {
+    try { mainWin.localStorage.setItem(LS_NOTES, JSON.stringify(n)); }
+    catch (e) { console.warn('[书摘] 笔记保存失败：', e); return false; }
+    _notesCache = n;
+    try { scheduleMirror('notes'); } catch (e2) {}
+    try { apiEmitSoon('note:changed', {}); } catch (e2) {}
+    return true;
   }
   function saveNotes(n) {
     _notesCache = n; // 内存缓存先更新，确保本会话功能可用
@@ -1753,6 +1813,14 @@ $(() => {
       tick();
     });
   }
+  // 酒馆是否正被「加载遮罩 / 模态弹窗」占着。酒馆的加载遮罩是用 <dialog>.showModal() 显示的，
+  // 模态期间页面其余部分全部不可交互：这时弹出的书摘弹窗看得见、点不动（每日回顾、恢复备份提示都遇到过）。
+  function tavernBusy() {
+    const loading = !!(mainDoc.getElementById('preloader') || mainDoc.getElementById('loader'));
+    try { return loading || !!mainDoc.querySelector('dialog[open]:modal'); } catch (e) { return loading; }
+  }
+  // 等酒馆可以交互：返回 true；等满 ms 仍被占着返回 null
+  function whenTavernReady(ms = 120000) { return beWait(() => !tavernBusy(), ms, 400); }
   // 跳回原楼层：同聊天直接跳；别的聊天/别的角色先确认（可勾「以后不再提醒」）再切过去。
   // 楼层没渲染（酒馆只显示最近若干楼）时用 /chat-jump 让酒馆自己加载再滚过去。
   async function jumpToNote(note, charKey) {
@@ -10808,12 +10876,19 @@ $(() => {
   // 导入模板文本（文件或粘贴的内容）：排版模板 / CSS 模板 / 模板数组 / 整包都认。返回导入的个数
   async function importTemplateTexts(entries) {
     const added = [];
-    let failed = 0, layoutAdded = 0;
+    let failed = 0, layoutAdded = 0, notesRouted = 0, skipped = 0;
     for (const { name, text } of entries) {
       try {
         let lj = null;
         try { lj = JSON.parse(text); } catch (e) {}
         if (isLayoutPayload(lj)) { await importLayoutPayload(lj); layoutAdded++; continue; }
+        // 选进来的是笔记备份：询问后转到笔记导入，不算作无法识别
+        const kind = lj === null ? '' : sniffImportKind(lj);
+        if (kind === 'notes' || kind === 'notes-partial') {
+          const r = await beConfirm({ title: '导入', text: `「${name}」是笔记备份，不是模板。是否按笔记导入？`, okText: '按笔记导入' });
+          if (r.ok) { await importNotesFromObj(lj, name, text); notesRouted++; } else skipped++;
+          continue;
+        }
         const got = parseTemplateFile(name, text);
         if (!got.length) failed++;
         got.forEach(p => added.push(portableToTemplate(p)));
@@ -10827,6 +10902,8 @@ $(() => {
       renderSettings();
     }
     const n = added.length + layoutAdded;
+    // 选进来的全是笔记备份（已转去笔记导入或已取消）：不再报「导入 0 个模板」
+    if (!n && !failed && (notesRouted || skipped)) return 0;
     toast(`导入 ${n} 个模板${layoutAdded ? `（其中排版 ${layoutAdded} 个）` : ''}${failed ? `，${failed} 个${entries.length > 1 ? '文件' : ''}无法识别` : ''}`, n ? 'success' : 'error');
     return n;
   }
@@ -10838,7 +10915,7 @@ $(() => {
     const list = settings.customTemplates || [];
     const bad = list.filter(t => t && typeof t.css === 'string' && /^\s*\{/.test(t.css));
     if (!bad.length) return;
-    let changed = 0, layouts = 0;
+    let changed = 0, layouts = 0, moved = 0;
     for (const t of bad) {
       let j = null;
       try { j = JSON.parse(t.css); } catch (e) { continue; }
@@ -10860,12 +10937,25 @@ $(() => {
       if (one && one.css.trim()) {
         t.css = one.css.replace(/\.be-card\.be-custom\b/g, `.be-card.tpl-custom-${t.id}`);
         changed++;
+        continue;
+      }
+      // 其余能整段解析成 JSON 的内容（例如把笔记备份当模板存下）不是 CSS：移到隔离区，不再注入页面样式
+      if (j && typeof j === 'object' && quarantineAdd('template', { [t.name || t.id]: t })) {
+        const oldKey = `custom-${t.id}`;
+        settings.customTemplates = (settings.customTemplates || []).filter(x => x.id !== t.id);
+        if (settings.template === oldKey) settings.template = 'classic';
+        ['templateFavorites', 'hiddenTemplates', 'templateOrder'].forEach(k => {
+          if (Array.isArray(settings[k])) settings[k] = settings[k].filter(x => x !== oldKey);
+        });
+        if (settings.tplFolderOf) delete settings.tplFolderOf[oldKey];
+        changed++; moved++;
       }
     }
     if (!changed) return;
     saveSettings(settings);
     injectCustomTemplateStyles();
     if (layouts) toast(`已把 ${layouts} 个误存成 CSS 的自由排版恢复为排版模板`, 'success');
+    if (moved) toast(`${moved} 个模板的内容不是 CSS，已移入隔离区（设置 → 通用 → 数据）`, 'warning', 8000);
   }
   // 选文件不设 accept 过滤：安卓 WebView（如 TauriTavern）会把 accept 换成系统选择器的 MIME 过滤，
   // 从 QQ / 微信存下来的 .json 常被标成 application/octet-stream，在选择器里是灰的选不了。选进来再按内容判断格式
@@ -11805,6 +11895,18 @@ $(() => {
           <button class="be-btn" id="be-export-md">导出为 Markdown / txt</button>
         </div>
         ${hint('「导出全部」为 JSON 备份，可重新导入。Markdown / txt 用于阅读，不可导入。')}
+        <div class="be-subh">数据检查</div>
+        <div class="be-row" style="gap:6px;">
+          <button class="be-btn" id="be-data-check">检查数据</button>
+          <button class="be-btn" id="be-raw-export">导出全部数据</button>
+        </div>
+        ${hint('检查笔记和模板的数据格式，异常的条目移入隔离区，不再影响使用。「导出全部数据」按原文导出笔记、设置和隔离区，不含图片。酒馆「扩展」面板的「书摘」栏中有相同的按钮。')}
+        ${(() => { const q = loadQuarantine(); return q.length ? `
+        <div class="be-row" style="gap:6px;">
+          <label style="flex:1;">隔离区：${q.length} 项</label>
+          <button class="be-btn" id="be-quar-export">导出</button>
+          <button class="be-btn danger" id="be-quar-clear">删除</button>
+        </div>` : ''; })()}
         <div class="be-subh">酒馆数据目录</div>
         <div class="be-row">
           <label style="flex:1;">同步备份到酒馆数据目录</label>
@@ -12388,6 +12490,15 @@ $(() => {
       toast('已从酒馆数据目录恢复', 'success');
       renderSettings();
     });
+    body.querySelector('#be-data-check')?.addEventListener('click', async () => { await runDataCheck(); renderSettings(); });
+    body.querySelector('#be-raw-export')?.addEventListener('click', exportRawData);
+    body.querySelector('#be-quar-export')?.addEventListener('click', exportQuarantine);
+    body.querySelector('#be-quar-clear')?.addEventListener('click', async () => {
+      if (!(await beConfirm({ text: '删除隔离区中的全部异常数据？此操作不可恢复。', okText: '删除' })).ok) return;
+      try { mainWin.localStorage.removeItem(LS_QUAR); } catch (e) {}
+      toast('已删除', 'success');
+      renderSettings();
+    });
     body.querySelector('#be-export-all')?.addEventListener('click', exportNotes);
     body.querySelector('#be-import-all')?.addEventListener('click', importNotes);
     body.querySelector('#be-export-bundle')?.addEventListener('click', exportTemplateBundle);
@@ -12798,12 +12909,32 @@ $(() => {
       const f = e.target.files[0]; if (!f) return;
       const fr = new FileReader();
       fr.onload = () => {
+        let obj = null;
+        try { obj = JSON.parse(fr.result); } catch (e) { toast('导入失败：文件不是 JSON 格式', 'error'); return; }
+        (async () => {
+          const kind = sniffImportKind(obj);
+          if (kind === 'notes' || kind === 'notes-partial') {
+            const r = await beConfirm({ title: '导入', text: '所选文件是笔记备份，不是模板包。是否按笔记导入？', okText: '按笔记导入' });
+            if (r.ok) await importNotesFromObj(obj, f.name, String(fr.result));
+          } else if (kind === 'bundle') applyTemplateBundle(obj);
+          else if (kind === 'unknown') toast('未导入：文件中没有可识别的模板、字体或配色', 'error', 5000);
+          else await importTemplateTexts([{ name: f.name, text: String(fr.result) }]);
+        })().catch(err => toast('导入失败：' + (err?.message || err), 'error'));
+      };
+      fr.onerror = () => toast('导入失败：文件读取失败', 'error');
+      fr.readAsText(f);
+    });
+    input.click();
+  }
+  // 导入模板包（模板 / 字体 / 配色）：只收结构合格的条目
+  function applyTemplateBundle(obj) {
         try {
-          const obj = JSON.parse(fr.result);
-          if (!obj || typeof obj !== 'object') throw new Error('格式错误');
-          const tpls = Array.isArray(obj.templates) ? obj.templates : [];
-          const fonts = Array.isArray(obj.fonts) ? obj.fonts : [];
-          const colors = Array.isArray(obj.colors) ? obj.colors : [];
+          const isObj = x => x && typeof x === 'object' && !Array.isArray(x);
+          const tpls = (Array.isArray(obj.templates) ? obj.templates : (Array.isArray(obj.customTemplates) ? obj.customTemplates : []))
+            .filter(p => isObj(p) && typeof p.css === 'string' && p.css.trim());
+          const fonts = (Array.isArray(obj.fonts) ? obj.fonts : []).filter(isObj);
+          const colors = (Array.isArray(obj.colors) ? obj.colors : []).filter(c => isObj(c) && typeof c.bg === 'string');
+          if (!tpls.length && !fonts.length && !colors.length) { toast('未导入：文件中没有可识别的模板、字体或配色', 'error', 5000); return; }
           const newTpls = tpls.map(portableToTemplate);
           const newFonts = fonts.map(fo => ({
             id: 'f' + Date.now() + Math.random().toString(36).slice(2, 5),
@@ -12821,10 +12952,6 @@ $(() => {
           renderSettings();
           toast(`已导入：模板 ${newTpls.length} / 字体 ${newFonts.length} / 配色 ${newColors.length}`, 'success');
         } catch (err) { toast('导入失败：' + (err?.message || err), 'error'); }
-      };
-      fr.readAsText(f);
-    });
-    input.click();
   }
 
   // ---------- 笔记导出 Markdown / txt ----------
@@ -13207,25 +13334,67 @@ $(() => {
       const f = e.target.files[0]; if (!f) return;
       const fr = new FileReader();
       fr.onload = () => {
-        try {
-          const obj = JSON.parse(fr.result);
-          if (!obj || typeof obj !== 'object') throw new Error('格式错误');
-          const cur = loadNotes();
-          // merge
-          Object.keys(obj).forEach(k => {
-            if (!cur[k]) cur[k] = obj[k];
-            else {
-              cur[k].items = cur[k].items.concat(obj[k].items.filter(x => !cur[k].items.find(y => y.id === x.id)));
-            }
-          });
-          saveNotes(cur);
-          renderPanel();
-          toast('导入完成', 'success');
-        } catch (e) { toast('导入失败：' + e.message, 'error'); }
+        let obj = null;
+        try { obj = JSON.parse(fr.result); } catch (e) { toast('导入失败：文件不是 JSON 格式', 'error'); return; }
+        importNotesFromObj(obj, f.name, String(fr.result)).catch(e => toast('导入失败：' + ((e && e.message) || e), 'error'));
       };
+      fr.onerror = () => toast('导入失败：文件读取失败', 'error');
       fr.readAsText(f);
     });
     input.click();
+  }
+  // 按结构判断一份导入内容是什么。四类结构互不重叠：
+  //   笔记备份 = 每个值都是「带 items 数组的对象」；模板 = {name, css}；模板包 = {templates / fonts / colors: [...]}；自由排版 = type 标记
+  // 返回 'notes' | 'notes-partial'（只有一部分是角色分组）| 'template' | 'templates' | 'bundle' | 'layout' | 'unknown'
+  function sniffImportKind(j) {
+    if (j === null || typeof j !== 'object') return 'unknown';
+    if (isLayoutPayload(j)) return 'layout';
+    if (Array.isArray(j)) return j.some(p => p && typeof p === 'object' && typeof p.css === 'string') ? 'templates' : 'unknown';
+    // 酒馆数据目录里的备份文件（book-excerpt-notes.json）
+    if (j.app === 'book-excerpt' && j.kind === 'notes' && j.data && typeof j.data === 'object') return 'notes';
+    const keys = Object.keys(j);
+    // 先看笔记：损坏过的笔记备份里可能混着 name / css，不能因此被当成模板
+    const groups = keys.filter(k => isCharGroup(j[k])).length;
+    if (groups) return groups === keys.length ? 'notes' : 'notes-partial';
+    if (j.type === 'book-excerpt-bundle' || ['templates', 'customTemplates', 'fonts', 'colors'].some(k => Array.isArray(j[k]))) return 'bundle';
+    if (typeof j.css === 'string') return 'template';
+    return 'unknown';
+  }
+  const IMPORT_KIND_NAME = { template: '模板', templates: '模板', layout: '自由排版模板', bundle: '模板包' };
+  // 从「笔记 → 导入」进来的内容：是笔记就合并；是模板类文件就询问后转到模板导入；认不出来就不导入
+  async function importNotesFromObj(obj, fileName, text) {
+    const kind = sniffImportKind(obj);
+    if (IMPORT_KIND_NAME[kind]) {
+      const label = IMPORT_KIND_NAME[kind];
+      const r = await beConfirm({ title: '导入', text: `所选文件是${label}，不是笔记备份。是否按${label}导入？`, okText: `按${label}导入` });
+      if (!r.ok) return;
+      if (kind === 'bundle') applyTemplateBundle(obj);
+      else await importTemplateTexts([{ name: fileName, text }]);
+      return;
+    }
+    if (kind === 'unknown') { toast('未导入：文件中没有可识别的笔记数据', 'error', 5000); return; }
+    mergeImportedNotes((obj.app === 'book-excerpt' && obj.kind === 'notes') ? obj.data : obj);
+  }
+  // 合并进现有笔记：只收结构合格的分组和条目；先在副本上合并，写入浏览器存储成功后才生效
+  function mergeImportedNotes(src) {
+    const san = sanitizeNotesObj(src);
+    const ignored = Object.keys(san.bad).length + san.dropped;
+    const next = JSON.parse(JSON.stringify(loadNotes()));
+    let added = 0;
+    Object.keys(san.clean).forEach(k => {
+      const g = san.clean[k];
+      g.items.forEach(migrateNote);
+      if (!next[k]) { next[k] = g; added += g.items.length; return; }
+      const fresh = g.items.filter(x => !next[k].items.find(y => y.id === x.id));
+      next[k].items = next[k].items.concat(fresh);
+      added += fresh.length;
+    });
+    const tail = ignored ? `，忽略 ${ignored} 项格式不符的内容` : '';
+    if (!added) { toast(`没有新的笔记可导入${tail}`, 'info', 5000); return; }
+    if (!saveNotesStrict(next)) { toast('未导入：浏览器存储空间不足。现有笔记未改动', 'error', 6000); return; }
+    try { restoreHighlights(); } catch (e) {}
+    if (mainDoc.getElementById('be-panel')?.classList.contains('open')) renderPanel();
+    toast(`已导入 ${added} 条笔记${tail}`, 'success', ignored ? 5000 : 2200);
   }
 
   // ---------- 自由排版（版式模板：整页富文本 + 浮动贴纸） ----------
@@ -16297,8 +16466,96 @@ $(() => {
     }
   }
 
+  // 酒馆「扩展」面板里的备用入口：魔法棒菜单里的「书摘笔记」打不开时，仍能进设置、导出数据、检查数据。
+  // 这里的按钮都不依赖笔记本界面能否渲染。
+  function injectExtPanelEntry() {
+    const tryInject = () => {
+      const host = mainDoc.getElementById('extensions_settings2') || mainDoc.getElementById('extensions_settings');
+      if (!host) return false;
+      const old = mainDoc.getElementById('be-ext-entry');
+      if (old && !isStaleGen(old)) return true;
+      if (old) { try { old.remove(); } catch (e) {} }
+      const box = stampGen(mainDoc.createElement('div'));
+      box.id = 'be-ext-entry';
+      box.className = 'inline-drawer';
+      box.innerHTML = `
+        <div class="inline-drawer-toggle inline-drawer-header">
+          <b>书摘</b>
+          <div class="inline-drawer-icon fa-solid fa-circle-chevron-down down"></div>
+        </div>
+        <div class="inline-drawer-content">
+          <div class="flex-container">
+            <div class="menu_button menu_button_icon" data-be-act="open"><i class="fa-solid fa-bookmark"></i><span>书摘笔记</span></div>
+            <div class="menu_button menu_button_icon" data-be-act="settings"><i class="fa-solid fa-gear"></i><span>设置</span></div>
+          </div>
+          <div class="flex-container">
+            <div class="menu_button menu_button_icon" data-be-act="export"><i class="fa-solid fa-file-export"></i><span>导出全部数据</span></div>
+            <div class="menu_button menu_button_icon" data-be-act="check"><i class="fa-solid fa-stethoscope"></i><span>检查数据</span></div>
+          </div>
+          <small>书摘 v${VERSION}。「书摘笔记」打不开时，可在这里导出数据或检查数据。</small>
+        </div>`;
+      box.addEventListener('click', e => {
+        const b = e.target.closest('[data-be-act]');
+        if (!b) return;
+        const act = b.getAttribute('data-be-act');
+        if (act === 'open') openPanelSafe();
+        else if (act === 'settings') { try { openPanel('settings'); } catch (err) { toast('设置页打开失败：' + errBrief(err), 'error', 20000); } }
+        else if (act === 'export') exportRawData();
+        else if (act === 'check') runDataCheck();
+      });
+      host.appendChild(box);
+      return true;
+    };
+    if (!tryInject()) {
+      const interval = setInterval(() => { if (tryInject()) clearInterval(interval); }, 800);
+      setTimeout(() => clearInterval(interval), 60000);
+    }
+  }
+  // 导出浏览器里书摘的全部原始数据（笔记、设置、隔离区、同步记录），按存储里的原文导出，不经过解析：
+  // 数据损坏、界面打不开时也能导出。不含上传的图片。
+  function exportRawData() {
+    try {
+      const raw = {};
+      const ls = mainWin.localStorage;
+      for (let i = 0; i < ls.length; i++) {
+        const k = ls.key(i);
+        if (k && k.indexOf(SCRIPT_ID + ':') === 0) raw[k] = ls.getItem(k);
+      }
+      if (!Object.keys(raw).length) { toast('浏览器中没有书摘数据', 'info'); return; }
+      const payload = { app: 'book-excerpt', kind: 'raw-export', version: VERSION, exportedAt: Date.now(), raw };
+      const blob = new Blob([JSON.stringify(payload)], { type: 'application/json' });
+      triggerDownload(blob, `书摘全部数据_${formatDate().replace(/\//g, '')}.json`);
+      toast('已导出', 'success');
+    } catch (e) { toast('导出失败：' + errBrief(e), 'error', 10000); }
+  }
+  // 检查数据：重新按结构检查笔记和模板，不合格的移入隔离区。返回本次移入的项数（笔记无法解析时返回 -1）
+  async function runDataCheck() {
+    try {
+      const before = loadQuarantine().length;
+      const stored = mainWin.localStorage.getItem(LS_NOTES);
+      if (stored) {
+        try { JSON.parse(stored); }
+        catch (e) { toast('笔记数据无法解析。可用「导出全部数据」取出原文', 'error', 10000); return -1; }
+      }
+      _quarQuiet = true;
+      try { _notesCache = null; loadNotes(); } finally { _quarQuiet = false; }
+      try { await fixMisimportedTemplates(); } catch (e) {}
+      const moved = loadQuarantine().length - before;
+      toast(moved > 0 ? `检查完成：${moved} 项异常数据已移入隔离区` : '检查完成：未发现异常数据', moved > 0 ? 'warning' : 'success', 5000);
+      if (mainDoc.getElementById('be-panel')?.classList.contains('open')) { try { renderPanel(); } catch (e) {} }
+      return moved;
+    } catch (e) { toast('检查失败：' + errBrief(e), 'error', 10000); return -1; }
+  }
+  function exportQuarantine() {
+    const list = loadQuarantine();
+    if (!list.length) return;
+    const blob = new Blob([JSON.stringify({ app: 'book-excerpt', kind: 'quarantine', version: VERSION, exportedAt: Date.now(), items: list }, null, 2)], { type: 'application/json' });
+    triggerDownload(blob, `书摘异常数据_${formatDate().replace(/\//g, '')}.json`);
+    toast('已导出', 'success');
+  }
+
   $(window).on('pagehide', () => {
-    ['be-float-bar', 'be-mask', 'be-thought-mask', 'be-source-mask', 'be-panel', 'be-style', 'be-menu-entry',
+    ['be-ext-entry', 'be-float-bar', 'be-mask', 'be-thought-mask', 'be-source-mask', 'be-panel', 'be-style', 'be-menu-entry',
      'be-hl-bar', 'be-viewer-mask', 'be-imgpop', 'be-merge-badge', 'be-merge-sheet', 'be-merge-target-mask',
      'be-lay-mask', 'be-lay-crop', 'be-card-hl-bar', 'be-css-float',
      'be-card-hl-pop', 'be-slot-chooser', 'be-tpl-preview', 'be-daily-review', 'be-export-mask', 'be-cpick'].forEach(id => {
@@ -16719,10 +16976,13 @@ $(() => {
     setTimeout(restoreHighlights, 1500);
     setTimeout(restoreHighlights, 3000);
     toast(`${SCRIPT_NAME} v${VERSION} 已加载`, 'success');
-    setTimeout(() => { try { maybeDailyReview(); } catch (e) {} }, 2500);
+    // 每日回顾等酒馆加载完、可以交互后再弹（等不到就这次不弹，不记为已推）
+    setTimeout(() => { whenTavernReady().then(ok => { if (ok) { try { maybeDailyReview(); } catch (e) {} } }); }, 2500);
+    injectExtPanelEntry();
     // 数据目录检查放到酒馆启动加载之后、浏览器空闲时再做，不和酒馆抢网络和主线程
     setTimeout(() => {
-      const go = () => mirrorStartupCheck().catch(e => console.warn('[书摘] 数据目录检查失败', e)).then(() => {
+      // 检查里可能弹「是否恢复备份」：同样等酒馆可以交互
+      const go = () => whenTavernReady().then(() => mirrorStartupCheck()).catch(e => console.warn('[书摘] 数据目录检查失败', e)).then(() => {
         const m = mirrorMeta();
         if (Date.now() - (m.imgGcAt || 0) < 20 * 3600 * 1000) return;
         return imgReconcile().then(n => { if (n >= 0) { const m2 = mirrorMeta(); m2.imgGcAt = Date.now(); saveMirrorMeta(m2); } });
