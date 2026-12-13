@@ -1934,6 +1934,56 @@ $(() => {
     while (up && !up.getClientRects().length) up = up.parentElement;
     return { el: up || sp, opened, hidden: true };
   }
+  // 只滚动元素所在的最近一个滚动容器。不用 scrollIntoView：它会连带滚动 html / body，
+  // 酒馆的 html、body 虽然不显示滚动条但可以被程序滚动，滚动后整页上移，顶栏移出屏幕
+  function pageScrollState() {
+    const de = mainDoc.documentElement, b = mainDoc.body;
+    return [de.scrollTop, de.scrollLeft, b.scrollTop, b.scrollLeft, mainWin.scrollY || 0];
+  }
+  function pageScrollRestore(st) {
+    if (!st) return;
+    try {
+      const de = mainDoc.documentElement, b = mainDoc.body;
+      if (de.scrollTop !== st[0]) de.scrollTop = st[0];
+      if (de.scrollLeft !== st[1]) de.scrollLeft = st[1];
+      if (b.scrollTop !== st[2]) b.scrollTop = st[2];
+      if (b.scrollLeft !== st[3]) b.scrollLeft = st[3];
+    } catch (e) {}
+  }
+  function scrollInto(el, block, smooth) {
+    if (!el) return;
+    try {
+      let rect = el.getBoundingClientRect();
+      let top = rect.top, h = rect.height, host = el;
+      const doc = el.ownerDocument;
+      if (doc !== mainDoc) {
+        // 状态栏 iframe 里的元素：换算成主文档坐标，从 iframe 元素往上找滚动容器
+        const fr = doc.defaultView && doc.defaultView.frameElement;
+        if (!fr) return;
+        top += fr.getBoundingClientRect().top;
+        host = fr;
+      }
+      let sc = host.parentElement;
+      while (sc && sc !== mainDoc.body && sc !== mainDoc.documentElement) {
+        const oy = mainWin.getComputedStyle(sc).overflowY;
+        if ((oy === 'auto' || oy === 'scroll') && sc.scrollHeight > sc.clientHeight + 1) break;
+        sc = sc.parentElement;
+      }
+      if (!sc || sc === mainDoc.body || sc === mainDoc.documentElement) return;
+      const sr = sc.getBoundingClientRect();
+      const rel = top - sr.top;          // 元素顶边相对容器可视区顶边
+      let delta = 0;
+      if (block === 'center') delta = rel - (sc.clientHeight - h) / 2;
+      else if (block === 'start') delta = rel;
+      else {                              // nearest
+        if (rel < 0) delta = rel;
+        else if (rel + h > sc.clientHeight) delta = Math.min(rel, rel + h - sc.clientHeight);
+      }
+      if (Math.abs(delta) < 1) return;
+      const to = Math.max(0, Math.min(sc.scrollTop + delta, sc.scrollHeight - sc.clientHeight));
+      try { sc.scrollTo({ top: to, behavior: smooth ? 'smooth' : 'auto' }); } catch (e) { sc.scrollTop = to; }
+    } catch (e) {}
+  }
   async function waitScrollStill() {
     const sc = mainDoc.getElementById('chat');
     if (!sc) return;
@@ -1946,6 +1996,11 @@ $(() => {
     }, 1200, 60);
   }
   async function scrollToMes(mesId) {
+    const pg = pageScrollState();
+    try { return await scrollToMesInner(mesId); }
+    finally { pageScrollRestore(pg); mainWin.setTimeout(() => pageScrollRestore(pg), 400); }
+  }
+  async function scrollToMesInner(mesId) {
     let mes = mainDoc.querySelector(`#chat .mes[mesid="${mesId}"]`);
     if (!mes && typeof stContext()?.executeSlashCommandsWithOptions === 'function') {
       try { await stContext().executeSlashCommandsWithOptions(`/chat-jump ${mesId}`); } catch (e) {}
@@ -1966,7 +2021,7 @@ $(() => {
     const spans = mes ? await beWait(() => findNoteSpans(mes, note.id), 1500) : null;
     if (spans) {
       const rv = revealSpan(spans[0]);
-      try { rv.el.scrollIntoView({ block: 'center', behavior: 'smooth' }); } catch (e) { rv.el.scrollIntoView(); }
+      scrollInto(rv.el, 'center', true);
       if (rv.hidden) { toast('这条划线在隐藏的内容里，已定位到所在位置', 'info'); return; }
       // 平滑滚动途中闪会看不到：等聊天区滚动停下（最多 1.2 秒）再闪一下
       await waitScrollStill();
@@ -1978,7 +2033,7 @@ $(() => {
     // 页面上没找到划线：到聊天数据里按原文查它实际在哪一楼、哪个回复版本
     const hit = locateNoteInChat(note);
     if (!hit) {
-      if (mes) { try { mes.scrollIntoView({ block: 'start', behavior: 'smooth' }); } catch (e) {} }
+      if (mes) scrollInto(mes, 'start', true);
       toast(`当前聊天中找不到这条划线的原文，可能已被编辑或删除（记录的楼层：第 ${mesId + 1} 楼）`, 'warning');
       return;
     }
@@ -1993,7 +2048,7 @@ $(() => {
       }
     }
     const target = await scrollToMes(hit.floor);
-    if (target) { try { target.scrollIntoView({ block: 'start', behavior: 'smooth' }); } catch (e) {} }
+    if (target) scrollInto(target, 'start', true);
     if (hit.swipe !== hit.cur) {
       toast(`原文位于第 ${hit.floor + 1} 楼的另一个回复版本（第 ${hit.swipe + 1} 个 swipe），当前显示第 ${hit.cur + 1} 个`, 'info');
       return;
@@ -2770,6 +2825,46 @@ $(() => {
       font-size: 12px; line-height: 1.6;
       resize: vertical;
     }
+    /* 导入 / 编辑自定义模板：表单样式（原先只有「编辑出处」对话框有，这里没有套用） */
+    .be-imp-box { padding: 20px 18px 16px; border-radius: 14px; max-width: 520px; }
+    .be-imp-box .be-src-title { font-size: 15px; font-weight: 600; letter-spacing: 0.06em; margin-bottom: 14px; }
+    .be-imp-box .be-imp-drop {
+      display: flex; align-items: center; gap: 10px; width: 100%; box-sizing: border-box;
+      padding: 12px 14px; margin-bottom: 14px; cursor: pointer; text-align: left;
+      background: var(--be-accent-soft); color: var(--be-thought-fg);
+      border: 1px dashed var(--be-accent); border-radius: 10px;
+      font-family: inherit; font-size: 13px; -webkit-tap-highlight-color: transparent;
+    }
+    .be-imp-box .be-imp-drop i { font-size: 16px; opacity: 0.85; }
+    .be-imp-box .be-imp-drop span { flex: 1; min-width: 0; }
+    .be-imp-box .be-imp-drop small { font-size: 11px; opacity: 0.6; white-space: nowrap; }
+    .be-imp-box .be-src-field { margin-bottom: 14px; }
+    .be-imp-box .be-src-field > label {
+      display: block; font-size: 12px; font-weight: 600; opacity: 0.8;
+      margin-bottom: 6px; letter-spacing: 0.05em;
+    }
+    .be-imp-box .be-src-field > label small { font-weight: 400; opacity: 0.75; margin-left: 6px; }
+    .be-imp-box input[type=text] {
+      width: 100%; box-sizing: border-box; margin: 0;
+      background: var(--be-panel-input-bg); border: 1px solid var(--be-panel-input-border);
+      color: var(--be-thought-fg); padding: 9px 10px; border-radius: 8px;
+      font-family: inherit; font-size: 13px;
+    }
+    .be-imp-box textarea { border-radius: 8px; margin: 0; min-height: 120px; max-height: 38dvh; }
+    .be-imp-box .be-imp-chips { display: flex; flex-wrap: wrap; gap: 6px; }
+    .be-imp-box .be-imp-chip {
+      max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+      background: var(--be-panel-input-bg); color: var(--be-thought-fg);
+      border: 1px solid var(--be-panel-input-border); border-radius: 999px;
+      padding: 6px 12px; font-size: 12px; font-family: inherit; cursor: pointer;
+      -webkit-tap-highlight-color: transparent;
+    }
+    .be-imp-box .be-imp-chip.on { background: var(--be-accent); border-color: var(--be-accent); color: #1a1a1a; font-weight: 600; }
+    .be-imp-box .be-imp-chip.add { border-style: dashed; opacity: 0.85; }
+    .be-imp-box .be-imp-help { font-size: 11px; opacity: 0.75; margin: -4px 0 14px; line-height: 1.7; }
+    .be-imp-box .be-imp-help summary { cursor: pointer; }
+    .be-imp-box .be-imp-help code { font-family: ui-monospace, Menlo, Consolas, monospace; word-break: break-all; }
+    .be-imp-box .be-src-actions { display: flex; gap: 8px; justify-content: flex-end; margin-top: 4px; }
 
     /* ===== 出处编辑（复用 thought-mask 的样式） ===== */
     #be-source-mask {
@@ -5583,6 +5678,22 @@ $(() => {
     return { text, rich };
   }
 
+  // 选区最后一个矩形（浮动条按它定位）。只量选区结尾所在的那个文本节点，结果与量整段选区相同；
+  // 整段量取的开销随选中行数增长，长选区滚动时每次都量会拖慢页面
+  function rangeEndRect(range) {
+    try {
+      const ec = range.endContainer;
+      if (ec && ec.nodeType === 3 && range.endOffset > 0) {
+        const r = ec.ownerDocument.createRange();
+        r.setStart(ec, ec === range.startContainer ? range.startOffset : 0);
+        r.setEnd(ec, range.endOffset);
+        const rs = r.getClientRects();
+        if (rs.length) return rs[rs.length - 1];
+      }
+    } catch (e) {}
+    const rects = range.getClientRects();
+    return rects.length ? rects[rects.length - 1] : range.getBoundingClientRect();
+  }
   function checkSelection() {
     if (settings.highlightDisabled) { hideBar(); return; }
     const sel = mainWin.getSelection();
@@ -5600,9 +5711,7 @@ $(() => {
     lastRange = range.cloneRange();
     lastRangeFrame = null;
     _activeReader = readerOf(range.startContainer) || readerOf(range.endContainer);
-    const rects = range.getClientRects();
-    const rect = rects.length ? rects[rects.length - 1] : range.getBoundingClientRect();
-    showBar(rect);
+    showBar(rangeEndRect(range));
   }
   function scheduleCheck(delay = 80) {
     if (selDebounce) clearTimeout(selDebounce);
@@ -6013,13 +6122,16 @@ $(() => {
     // 全隐藏了也至少留一个「划线」，免得选中文字后什么都点不了
     if (!shown) { const b = bar.querySelector('.be-fbtn[data-act="highlight"]'); if (b) b.hidden = false; }
   }
-  function showBar(rect) {
+  // moveOnly：浮动条已显示、只是页面滚动了，只重新定位，不重建样式和按钮
+  function showBar(rect, moveOnly) {
     const bar = ensureBar();
-    applyTavernFloatStyle(bar, 'select');
-    applyFloatBarLayout(bar);
-    renderCustomActions(bar);
-    const pickBtn = bar.querySelector('.be-pick-btn');
-    if (pickBtn) pickBtn.querySelector('span').textContent = pickPendingStart ? '设为结尾' : '设为开头';
+    if (!(moveOnly && bar.classList.contains('show'))) {
+      applyTavernFloatStyle(bar, 'select');
+      applyFloatBarLayout(bar);
+      renderCustomActions(bar);
+      const pickBtn = bar.querySelector('.be-pick-btn');
+      if (pickBtn) pickBtn.querySelector('span').textContent = pickPendingStart ? '设为结尾' : '设为开头';
+    }
     bar.classList.add('show');
     bar.classList.remove('arrow-bottom');
     bar.style.left = '-9999px';
@@ -6812,19 +6924,24 @@ $(() => {
   mainDoc.addEventListener('selectionchange', () => scheduleCheck(120));
   mainDoc.addEventListener('mouseup', () => scheduleCheck(30));
   mainDoc.addEventListener('touchend', () => scheduleCheck(120));
-  mainWin.addEventListener('scroll', () => {
+  // 滚动时让浮动条跟着选区走。每帧最多处理一次，且只重新定位
+  let _barScrollRaf = 0;
+  const onBarScroll = () => {
+    _barScrollRaf = 0;
     if (lastRange) {
       try {
         const sel = mainWin.getSelection();
         if (sel && !sel.isCollapsed) {
-          const rects = lastRange.getClientRects();
-          const rect = rects.length ? rects[rects.length-1] : lastRange.getBoundingClientRect();
-          showBar(rect);
+          showBar(rangeEndRect(lastRange), true);
           return;
         }
       } catch (e) {}
     }
     hideBar();
+  };
+  mainWin.addEventListener('scroll', () => {
+    if (_barScrollRaf) return;
+    try { _barScrollRaf = mainWin.requestAnimationFrame(onBarScroll); } catch (e) { onBarScroll(); }
   }, true);
 
   // ---------- 状态栏 iframe 划线（best-effort）----------
@@ -7126,11 +7243,28 @@ $(() => {
     const notes = loadNotes();
     const ch = notes[ctx.charKey];
     if (!ch) return;
+    const floorEls = new Map();   // 楼层号 → 正文元素：每楼只查一次
+    const floorText = new Map();
     ch.items.filter(x => x.type === 'highlight').forEach(it => {
       try {
         if (!it.msgId) return;
-        const mes = mainDoc.querySelector(`.mes[mesid="${it.msgId}"] .mes_text`);
+        let mes = floorEls.get(it.msgId);
+        if (mes === undefined) {
+          mes = mainDoc.querySelector(`.mes[mesid="${it.msgId}"] .mes_text`);
+          floorEls.set(it.msgId, mes || null);
+        }
         if (!mes) return;
+        // 划线记录的是别的聊天（聊天改名 / 开分支后聊天名也会变）：只有整条原文都在这一楼、且不少于 10 个字才还原，
+        // 否则同一角色的新聊天里，同楼层出现相同短句就会被画上别处的划线
+        if (it.chatId && ctx.chatId && it.chatId !== ctx.chatId && !mes.querySelector(`.be-highlight[data-be-id="${it.id}"]`)) {
+          if (String(it.text || '').replace(/\s/g, '').length < 10) return;
+          let txt = floorText.get(it.msgId);
+          if (txt === undefined) { txt = mes.textContent || ''; floorText.set(it.msgId, txt); }
+          const segs = Array.isArray(it.segments) && it.segments.length
+            ? it.segments
+            : String(it.text || '').split(/\r?\n+/).map(x => x.trim()).filter(Boolean);
+          if (!segs.length || !segs.every(sg => txt.includes(sg))) return;
+        }
         restoreNoteIn(mes, it);
       } catch (e) {}
     });
@@ -9970,7 +10104,7 @@ $(() => {
         timedOut = true;
         btn.textContent = oldText;
         btn.disabled = false;
-        toast(`生成超时（停在：${_exportStage || '未知步骤'}），已中止，请重试`, 'error', 7000);
+        toast(`图片生成超时，已中止。超时步骤：${_exportStage || '未知'}。可重新生成。`, 'error', 7000);
         abortExport();
       }
     }, 15000 + renderMs);
@@ -10083,7 +10217,7 @@ $(() => {
         console.error('[BookExcerpt] 截图失败:', e2);
         if (timedOut) { /* 超时提示已经给过 */ }
         else if (!retry && TAINT_RE.test(String((e2 && e2.name) || '') + ' ' + String((e2 && e2.message) || e2))) _exportRetry = { dprUse, sliceH };
-        else toast(`保存失败（停在：${_exportStage || '未知步骤'}）：` + fmtErr(e2), 'error', 7000);
+        else toast(`图片保存失败。失败步骤：${_exportStage || '未知'}。错误信息：` + fmtErr(e2), 'error', 7000);
       }
     } finally {
       clearTimeout(safetyTimer);
@@ -11549,36 +11683,34 @@ $(() => {
     }
     // 每次打开都重建内容：开发者模式随时可能被切换，缓存的旧 DOM 不会自动跟着变
     mask.innerHTML = `
-      <div class="be-import-tpl-box">
+      <div class="be-import-tpl-box be-imp-box">
         <div class="be-src-title">${editing ? '编辑自定义模板' : '导入自定义模板'}</div>
+        <button type="button" class="be-imp-drop" id="be-imp-file">
+          <i class="fa-solid fa-file-arrow-up"></i><span>${editing ? '从文件读取内容' : '选择模板文件'}</span><small>.css / .json / .txt</small>
+        </button>
         <div class="be-src-field">
           <label>模板名称</label>
-          <input type="text" id="be-imp-name" placeholder="例如：我的模板">
+          <input type="text" id="be-imp-name" placeholder="未填写时命名为「未命名」">
         </div>
         ${!editing ? `
         <div class="be-src-field">
-          <label>文件夹</label>
-          <div style="display:flex;gap:8px;align-items:center;">
-            <select id="be-imp-folder" style="flex:1;min-width:0;"><option value="">未分类</option>${tplFolders().map(f => `<option value="${escapeHtml(f.id)}">${escapeHtml(f.name)}</option>`).join('')}</select>
-            <button type="button" class="be-mini-btn" id="be-imp-folder-new">新建</button>
-          </div>
+          <label>保存到文件夹</label>
+          <input type="hidden" id="be-imp-folder" value="">
+          <div class="be-imp-chips" id="be-imp-folder-chips"></div>
         </div>` : ''}
         <div class="be-src-field">
-          <label>CSS（选择器使用 .be-card.tpl-custom-&lt;你的 id&gt; 或 .be-card.be-custom）</label>
-          <textarea id="be-imp-css" rows="10" placeholder=".be-card.be-custom { padding: 40px; }
+          <label>CSS<small>可直接粘贴模板文件的内容</small></label>
+          <textarea id="be-imp-css" rows="8" placeholder=".be-card.be-custom { padding: 40px; }
 .be-card.be-custom .be-quote { font-size: 22px; }"></textarea>
         </div>
-        <div class="be-src-field" style="font-size:11px;opacity:0.7;">
-          可用结构：.be-head / .be-avatar / .be-name / .be-date / .be-date-cn / .be-quote / .be-source .title / .be-source .chapter / .be-source .author / .be-watermark
-        </div>
-        ${dev ? `
-        <div class="be-src-field" style="font-size:11px;opacity:0.75;">
-          修改实时应用于使用此模板的卡片预览，保存后生效。
-        </div>
-        ` : ''}
+        <details class="be-imp-help">
+          <summary>选择器与可用结构</summary>
+          根选择器：<code>.be-card.be-custom</code>（保存时替换为本模板的专用类名）。<br>
+          可用结构：<code>.be-head / .be-avatar / .be-name / .be-date / .be-date-cn / .be-quote / .be-source .title / .be-source .chapter / .be-source .author / .be-watermark</code>
+          ${dev ? '<br>开发者模式：修改实时应用于使用此模板的卡片预览，保存后生效。' : ''}
+        </details>
         <div class="be-src-actions">
           <button class="be-btn" id="be-imp-cancel">取消</button>
-          <button class="be-btn" id="be-imp-file">从文件导入</button>
           <button class="be-btn primary" id="be-imp-save">保存</button>
         </div>
       </div>
@@ -11610,17 +11742,29 @@ $(() => {
       disableClassInspector();
     };
     mask.querySelector('#be-imp-cancel').addEventListener('click', close);
-    mask.querySelector('#be-imp-folder-new')?.addEventListener('click', async () => {
-      const id = await createTplFolder();
-      if (!id) return;
-      saveSettings(settings);
-      const sel = mask.querySelector('#be-imp-folder');
-      const f = tplFolders().find(x => x.id === id);
-      if (!sel || !f) return;
-      const o = mainDoc.createElement('option');
-      o.value = f.id; o.textContent = f.name;
-      sel.appendChild(o);
-      sel.value = f.id;
+    // 文件夹：一排可点的标签，当前选中的高亮；末尾「＋ 新建」
+    const chipBox = mask.querySelector('#be-imp-folder-chips');
+    const fInput = mask.querySelector('#be-imp-folder');
+    const drawChips = () => {
+      if (!chipBox || !fInput) return;
+      const cur = fInput.value || '';
+      chipBox.innerHTML = [{ id: '', name: '未分类' }].concat(tplFolders()).map(f =>
+        `<button type="button" class="be-imp-chip${f.id === cur ? ' on' : ''}" data-fid="${escapeHtml(f.id)}">${escapeHtml(f.name)}</button>`
+      ).join('') + '<button type="button" class="be-imp-chip add" id="be-imp-folder-new">＋ 新建</button>';
+    };
+    drawChips();
+    chipBox?.addEventListener('click', async e => {
+      const b = e.target.closest('.be-imp-chip');
+      if (!b) return;
+      if (b.id === 'be-imp-folder-new') {
+        const id = await createTplFolder();
+        if (!id) return;
+        saveSettings(settings);
+        fInput.value = id;
+      } else {
+        fInput.value = b.dataset.fid || '';
+      }
+      drawChips();
     });
     // 不是单个 CSS 模板的 JSON（自由排版 / 多个模板 / 整包）：不往 CSS 框里填，直接按批量导入处理
     // （以前把整份排版 JSON 当 CSS 存下来，排版只能改 CSS，几 MB 的文本还会拖慢甚至卡住页面）
@@ -15431,7 +15575,7 @@ $(() => {
       lay.range = nr.cloneRange();
       lay.dirty = true;
       layPlaceSlotTags();
-      try { nb.scrollIntoView({ block: 'nearest' }); } catch (e) {}
+      scrollInto(nb, 'nearest', false);
       return;
     }
     if (!r.collapsed) r.deleteContents();
@@ -15455,7 +15599,7 @@ $(() => {
     sel.removeAllRanges(); sel.addRange(nr);
     lay.range = nr.cloneRange();
     lay.dirty = true;
-    try { nb.scrollIntoView({ block: 'nearest' }); } catch (e) {}
+    scrollInto(nb, 'nearest', false);
   }
   function layPasteText(text) {
     const lines = String(text || '').replace(/\r/g, '').split('\n');
@@ -15917,7 +16061,7 @@ $(() => {
   }
   function layScrollTo(id) {
     const el = mainDoc.querySelector(`#be-lay-pagewrap [data-aid="${id}"], #be-lay-pagewrap [data-fid="${id}"]`);
-    try { el && el.scrollIntoView({ block: 'nearest', behavior: 'smooth' }); } catch (e) {}
+    scrollInto(el, 'nearest', true);
   }
   // 新贴纸放在当前看得到的那一截页面的中间
   function layAddFloat(f) {
@@ -17041,7 +17185,7 @@ $(() => {
     const sel = `.be-highlight[data-be-id="${note.id}"]`;
     const sp = await beWait(() => (r.root() || root).querySelector(sel), 1500);
     if (!sp) { toast('已跳到那一楼，但没找到划线（原文可能改过）', 'info'); return; }
-    try { sp.scrollIntoView({ block: 'center', behavior: 'smooth' }); } catch (e) { sp.scrollIntoView(); }
+    scrollInto(sp, 'center', true);
     await new Promise(res => setTimeout(res, 400));
     const spans = (r.root() || root).querySelectorAll(sel);
     spans.forEach(s => { s.classList.remove('be-jump-flash'); void s.offsetWidth; s.classList.add('be-jump-flash'); });
