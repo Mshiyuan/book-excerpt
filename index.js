@@ -257,7 +257,12 @@ $(() => {
       if (all) keys.forEach(ensureFontSheet);
       else {
         const cur = (typeof settings === 'object' && settings && settings.font) || 'kinghwa';
-        const curCss = (FONTS[cur] && FONTS[cur].css) || '';
+        let curCss = (FONTS[cur] && FONTS[cur].css) || '';
+        // 酒馆页面自己（美化 / 其它脚本）也在用的内置字体：以前书摘全部挂上时它们顺带可用，继续挂上
+        try {
+          [mainDoc.documentElement, mainDoc.body, mainDoc.querySelector('#chat .mes_text'), mainDoc.querySelector('#send_textarea')]
+            .forEach(el => { if (el) curCss += ' ' + (mainWin.getComputedStyle(el).fontFamily || ''); });
+        } catch (e) {}
         const tpls = (typeof settings === 'object' && settings && Array.isArray(settings.customTemplates)) ? settings.customTemplates : [];
         keys.forEach(k => {
           const fam = famOf(k);
@@ -2119,10 +2124,14 @@ $(() => {
       let sc = host.parentElement;
       while (sc && sc !== mainDoc.body && sc !== mainDoc.documentElement) {
         const oy = mainWin.getComputedStyle(sc).overflowY;
-        if ((oy === 'auto' || oy === 'scroll') && sc.scrollHeight > sc.clientHeight + 1) break;
+        if ((oy === 'auto' || oy === 'scroll' || oy === 'overlay') && sc.scrollHeight > sc.clientHeight + 1) break;
         sc = sc.parentElement;
       }
-      if (!sc || sc === mainDoc.body || sc === mainDoc.documentElement) return;
+      if (!sc || sc === mainDoc.body || sc === mainDoc.documentElement) {
+        // 没找到单独的滚动容器（个别美化让整页滚动）：退回浏览器自带的滚动
+        try { el.scrollIntoView({ block: block || 'nearest', behavior: smooth ? 'smooth' : 'auto' }); } catch (e) { try { el.scrollIntoView(); } catch (e2) {} }
+        return;
+      }
       const sr = sc.getBoundingClientRect();
       const rel = top - sr.top;          // 元素顶边相对容器可视区顶边
       let delta = 0;
