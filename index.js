@@ -28,7 +28,7 @@ $(() => {
     customAvatar: '',              // 自定义头像：'idb:<key>'（图片本体在 IndexedDB）；旧版是 dataURL，启动时自动迁移
     exportScale: 3,                // 保存图片时传给 html2canvas 的 scale 倍率（2~5，用户可调；1x太糊已去掉）
     font: 'follow_theme',
-    quoteFontSize: 19,             // 正文字号 px（11~22）
+    quoteFontSize: 19,             // 正文字号 px（11~40）
     quoteLineHeight: 2.05,         // 正文行距（1.5~2.3）
     quoteLetterSpacing: 0.04,      // 正文字间距 em（0~0.15）
     cardWidth: 440,                // 书摘整体宽度 px（针对竖屏排版，300~440）
@@ -173,7 +173,7 @@ $(() => {
     sans: {
       name: '思源黑体',
       css: '"Noto Sans SC", "PingFang SC", "Microsoft YaHei", sans-serif',
-      stylesheet: ''
+      stylesheet: 'https://fonts.googleapis.com/css2?family=Noto+Sans+SC:wght@400;600&display=swap'
     },
     pingfang_shaohua: {
       name: '平方韶华',
@@ -250,6 +250,19 @@ $(() => {
   //  · 自由排版里用到的字体在 layFontFamily 里挂
   //  · all=true（打开设置页的字体列表时）：全部挂上，列表预览和切换字体与原来一样不用等
   // 已挂上的不会移除。样式表和字体文件由浏览器自己的 HTTP 缓存保存，再次使用不重新下载
+  // 某个字体要用了：挂上它，以及它回落栈里用到的其它内置字体
+  function ensureFontFor(k) {
+    try {
+      const f = FONTS[k];
+      if (!f) return;
+      ensureFontSheet(k);
+      Object.keys(FONTS).forEach(o => {
+        if (o === k || !FONTS[o].stylesheet) return;
+        const m = /^"([^"]+)"/.exec(FONTS[o].css || '');
+        if (m && (f.css || '').indexOf(m[1]) >= 0) ensureFontSheet(o);
+      });
+    } catch (e) {}
+  }
   function loadFontStylesheets(all) {
     try {
       const famOf = k => { const m = /^"([^"]+)"/.exec(FONTS[k].css || ''); return m ? m[1] : ''; };
@@ -5238,8 +5251,12 @@ $(() => {
       border-left: 3px solid var(--be-panel-divider);
       padding-left: 10px;
       word-break: break-word;
+      white-space: pre-line;                 /* 保留原文的分段换行 */
+      display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; line-clamp: 3;
+      overflow: hidden;                      /* 列表里最多显示 3 行，超出以省略号结尾；点开条目看全文 */
     }
     .be-note-quote.plain { border-left: none; padding-left: 0; }
+    .be-para-gap { display: block; height: 0.7em; }
     .be-note-more {
       font-size: 11px; opacity: 0.6;
       color: var(--be-panel-sub);
@@ -5874,6 +5891,7 @@ $(() => {
       else if (node === endN) v = v.substring(0, endO);
       return v;
     };
+    const _italicSeen = new Map();
     const takeText = (node) => {
       const v = sliceText(node);
       if (!v) return;
@@ -5881,6 +5899,15 @@ $(() => {
       let struck = false, italic = false;
       try { struck = !!(node.parentElement && node.parentElement.closest('del, s, strike')); } catch (e) {}
       try { italic = !!(node.parentElement && node.parentElement.closest('em, i')); } catch (e) {}
+      // 用 CSS 写的斜体（美化 / 正则给 span、q 等加 font-style: italic）：按父元素的计算样式判断，每个父元素只查一次
+      if (!italic) try {
+        const pe = node.parentElement;
+        if (pe) {
+          let v = _italicSeen.get(pe);
+          if (v === undefined) { const fs = (pe.ownerDocument.defaultView || mainWin).getComputedStyle(pe).fontStyle; v = fs === 'italic' || /^oblique/.test(fs); _italicSeen.set(pe, v); }
+          italic = v;
+        }
+      } catch (e) {}
       const seg = struck ? (DEL_O + v + DEL_C) : v;
       rich += italic ? (EM_O + seg + EM_C) : seg;
     };
@@ -7331,6 +7358,7 @@ $(() => {
       type: 'highlight',
       text,
       ...(preSegs && preSegs.length > 1 ? { segments: preSegs } : {}),
+      ...((lastRichText && stripDelMarks(lastRichText) === text) ? { rich: lastRichText } : {}),
       thoughts: [],
       thoughtOnly,
       msgId,
@@ -7850,7 +7878,7 @@ $(() => {
           const rc = readerOpCtx();
           if (rc) _ctxOverride = rc;
           else useNoteCtx(fresh);
-          openExcerptModal(fresh.text);
+          openExcerptModal(fresh.text, fresh.rich ? { richText: fresh.rich } : {});
         } else if (act === 'merge') {
           // 不关闭工具条：允许连续点几条划线快速加入同一个篮子
           if (isInMergeBasket(noteId)) removeFromMergeBasket('note:' + noteId);
@@ -8056,7 +8084,7 @@ $(() => {
       : '';
     viewer.innerHTML = `
       <button class="be-vw-close" id="be-vw-close">×</button>
-      <div class="be-vw-quote">${escapeHtml(note.text || '')}</div>
+      <div class="be-vw-quote">${paraHtml(note.text)}</div>
       ${_locationHtml}
       <div class="be-vw-actions">
         <button data-act="copy">复制</button>
@@ -8091,7 +8119,7 @@ $(() => {
           lastText = note.text;
           mask.classList.remove('open');
           useNoteCtx(note);
-          openExcerptModal(note.text);
+          openExcerptModal(note.text, note.rich ? { richText: note.rich } : {});
         } else if (act === 'del') {
           if (!(await beConfirm({ text: '删除这条划线和它的所有想法？', okText: '删除' })).ok) return;
           removeNote(note.charKey, noteId);
@@ -8119,7 +8147,7 @@ $(() => {
         mask.classList.remove('open');
         lastText = note.text;
         useNoteCtx(note);
-        openExcerptModal(note.text, { thoughtText: t.text || '' });
+        openExcerptModal(note.text, { thoughtText: t.text || '', ...(note.rich ? { richText: note.rich } : {}) });
       });
     });
   }
@@ -8993,7 +9021,7 @@ $(() => {
         <h4>字号 · 行距 · 字距 · 宽度</h4>
         <div class="be-drawer-typo">
           <span class="be-dt-ico" style="font-size:12px;">A</span>
-          <input type="range" id="be-ts-qsize" min="11" max="22" step="1" value="${size}">
+          <input type="range" id="be-ts-qsize" min="11" max="40" step="1" value="${size}">
           <span class="be-dt-ico" style="font-size:18px;">A</span>
           <span class="be-dt-val" id="be-ts-qsize-val">${size}px</span>
         </div>
@@ -9077,6 +9105,10 @@ $(() => {
     sheet.querySelector('#be-ts-confirm').addEventListener('click', closeSheet);
   }
 
+  // 笔记全文显示：段落之间留出间距
+  function paraHtml(text) {
+    return String(text || '').split(/\r?\n+/).map(x => escapeHtml(x)).join('<span class="be-para-gap"></span>');
+  }
   function openExcerptModal(text, opts = {}) {
     currentThoughtText = opts.thoughtText || '';
     // 合并书摘走 opts.richText（多段拼接后的富文本）；单条书摘沿用旧逻辑——
@@ -9334,6 +9366,7 @@ $(() => {
     const richText = opts.preview ? '' : currentRichText;
     const c = resolveColors();
     const _fontKey = settings.font || 'kinghwa';
+    ensureFontFor(_fontKey);   // 卡片里切换字体等入口不经过设置页：渲染卡片时保证当前字体的样式表已挂上
     let _fontCss;
     if (_fontKey === 'follow_theme') {
       // 直接读正文元素的计算字体，比 CSS 变量更可靠
@@ -10021,7 +10054,17 @@ $(() => {
     if (!av || !av.style || !av.style.backgroundImage) return;
     const m = av.style.backgroundImage.match(/url\(["']?([^"')]+)["']?\)/);
     if (!m || !m[1]) return;
-    const url = m[1];
+    let url = m[1];
+    // 酒馆的头像缩略图很小（约 96px 宽），按导出倍率放大后发糊：导出时改取原图，取不到再用缩略图
+    let fullUrl = '';
+    try {
+      const tm = /[?&]type=(avatar|persona)&file=([^&]+)/.exec(url) || /[?&]file=([^&]+)&type=(avatar|persona)/.exec(url);
+      if (tm && /\/thumbnail\?/.test(url)) {
+        const type = tm[1] === 'avatar' || tm[1] === 'persona' ? tm[1] : tm[2];
+        const file = tm[1] === type ? tm[2] : tm[1];
+        fullUrl = mainWin.location.origin + (type === 'avatar' ? '/characters/' : '/User%20Avatars/') + file;
+      }
+    } catch (e) {}
     const cssW = av.offsetWidth || (av.classList.contains('be-pt-avatar') ? 84 : av.classList.contains('be-ls-avatar') ? 72 : 44);
     const cssH = av.offsetHeight || cssW;
     // 头像预渲染的清晰度要跟最终导出倍率对齐——不然 html2canvas 把整卡放大 exportScale 倍时，
@@ -10033,14 +10076,17 @@ $(() => {
     const isRound = (parseFloat(getComputedStyleSafe(av, 'border-top-left-radius')) || 0) > cssW / 4
                  || av.style.borderRadius === '50%';
     try {
-      const img = await new Promise((res, rej) => {
+      const loadImg = (src) => new Promise((res, rej) => {
         const i = new Image();
         i.crossOrigin = 'anonymous';
         i.onload = () => res(i);
         i.onerror = () => rej(new Error('avatar load failed'));
-        i.src = url;
+        i.src = src;
         setTimeout(() => rej(new Error('avatar load timeout')), 3000);
       });
+      let img = null;
+      if (fullUrl) { try { img = await loadImg(fullUrl); } catch (e) { img = null; } }
+      if (!img) img = await loadImg(url);
       const c = mainDoc.createElement('canvas');
       c.width = sizeW; c.height = sizeH;
       const ctx = c.getContext('2d');
@@ -12294,7 +12340,7 @@ $(() => {
         </div>
         <div class="be-row">
           <label style="flex:1;">正文字号 <span class="be-val" id="be-qsize-val">${Number(settings.quoteFontSize)||19}px</span></label>
-          <input type="range" id="be-qsize" min="11" max="22" step="1" value="${Number(settings.quoteFontSize)||19}">
+          <input type="range" id="be-qsize" min="11" max="40" step="1" value="${Number(settings.quoteFontSize)||19}">
         </div>
         <div class="be-row">
           <label style="flex:1;">行距 <span class="be-val" id="be-qlh-val">${Number(settings.quoteLineHeight)||2.05}</span></label>
@@ -13850,7 +13896,7 @@ $(() => {
         ${note ? `
         ${flipCardHtml({ charKey: cur.charKey, note, sub: `${days > 0 ? `${days} 天前` : '今天'} · ${formatDateTime(note.ts)}`, face: 'avatar', cls: 'be-rv-flip', textHtml: `
           <div class="be-rv-when">${days > 0 ? `${days} 天前` : '今天'} · ${formatDateTime(note.ts)}</div>
-          <div class="be-rv-quote">${escapeHtml(note.text || '')}</div>
+          <div class="be-rv-quote">${paraHtml(note.text)}</div>
           ${ths.length ? `<div class="be-rv-thoughts">${ths.map(t => `<div class="be-rv-thought">${escapeHtml(t.text || '')}<span>${formatDateTime(t.ts)}</span></div>`).join('')}</div>` : ''}
           <div class="be-rv-src">
             ${ch && ch.avatar ? `<span class="be-rv-ava" style="background-image:url('${escapeHtml(ch.avatar)}')"></span>` : ''}
@@ -13885,7 +13931,7 @@ $(() => {
       closePanel();
       lastText = note.text;
       useNoteCtx(note, cur.charKey);
-      openExcerptModal(note.text, ths.length ? { thoughtText: ths[ths.length - 1].text || '' } : {});
+      openExcerptModal(note.text, { ...(ths.length ? { thoughtText: ths[ths.length - 1].text || '' } : {}), ...(note.rich ? { richText: note.rich } : {}) });
     });
     panel.querySelectorAll('#be-rv-daily .be-radio-opt').forEach(b => b.addEventListener('click', () => {
       const v = b.getAttribute('data-v');
