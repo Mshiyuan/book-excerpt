@@ -232,18 +232,40 @@ $(() => {
     return { r, g, b };
   }
 
-  function loadFontStylesheets() {
-    Object.entries(FONTS).forEach(([k, f]) => {
-      if (!f.stylesheet) return;
-      const id = `be-font-${k}`;
-      if (mainDoc.getElementById(id)) return;
-      const link = mainDoc.createElement('link');
-      link.id = id;
-      link.rel = 'stylesheet';
-      link.setAttribute('fetchpriority', 'low');   // 低优先级，不和酒馆自己的请求抢
-      link.href = f.stylesheet;
-      mainDoc.head.appendChild(link);
-    });
+  function ensureFontSheet(k) {
+    const f = FONTS[k];
+    if (!f || !f.stylesheet) return;
+    const id = `be-font-${k}`;
+    if (mainDoc.getElementById(id)) return;
+    const link = mainDoc.createElement('link');
+    link.id = id;
+    link.rel = 'stylesheet';
+    link.setAttribute('fetchpriority', 'low');   // 低优先级，不和酒馆自己的请求抢
+    link.href = f.stylesheet;
+    mainDoc.head.appendChild(link);
+  }
+  // 内置网络字体的样式表按需挂载（每份有上百条 @font-face，全部挂进酒馆页面会增加整页的样式开销）：
+  //  · 当前选中的字体，以及它回落栈里用到的其它内置字体（京华老宋体缺字时回落思源宋体）
+  //  · 自定义模板 CSS 里写到的内置字体
+  //  · 自由排版里用到的字体在 layFontFamily 里挂
+  //  · all=true（打开设置页的字体列表时）：全部挂上，列表预览和切换字体与原来一样不用等
+  // 已挂上的不会移除。样式表和字体文件由浏览器自己的 HTTP 缓存保存，再次使用不重新下载
+  function loadFontStylesheets(all) {
+    try {
+      const famOf = k => { const m = /^"([^"]+)"/.exec(FONTS[k].css || ''); return m ? m[1] : ''; };
+      const keys = Object.keys(FONTS).filter(k => FONTS[k].stylesheet);
+      if (all) keys.forEach(ensureFontSheet);
+      else {
+        const cur = (typeof settings === 'object' && settings && settings.font) || 'kinghwa';
+        const curCss = (FONTS[cur] && FONTS[cur].css) || '';
+        const tpls = (typeof settings === 'object' && settings && Array.isArray(settings.customTemplates)) ? settings.customTemplates : [];
+        keys.forEach(k => {
+          const fam = famOf(k);
+          if (k === cur || (fam && curCss.indexOf(fam) >= 0) ||
+              (fam && tpls.some(t => t && typeof t.css === 'string' && t.css.indexOf(fam) >= 0))) ensureFontSheet(k);
+        });
+      }
+    } catch (e) {}
     injectCustomFontStyles();
   }
 
@@ -306,24 +328,140 @@ $(() => {
       if (!parsed._scaleDefault3 || !parsed._defaults150b) {
         try { mainWin.localStorage.setItem(LS_SETTINGS, JSON.stringify(s)); } catch (e) {}
       }
+      // 内容存在 IndexedDB 里的大模板：先标记为待读取，由 hydrateBigCss 异步补上
+      s.customTemplates.forEach(t => {
+        if (t.cssRef && typeof t.css !== 'string') { t.css = ''; t._cssPending = true; }
+        else { delete t._cssPending; delete t._cssMissing; }
+      });
       return s;
     } catch { return JSON.parse(JSON.stringify(DEFAULT_SETTINGS)); }
   }
+  // ---------- 大体积模板内容 ----------
+  // 模板 CSS 里内嵌图片 / 字体时一份就有几百 KB 到几 MB，而设置整体存在 localStorage（约 5MB，和酒馆共用），
+  // 导入几个就存满，之后所有设置都保存失败、重开后模板消失。CSS 不短于 BIG_CSS_MIN 的模板，内容改存 IndexedDB，
+  // localStorage 里只留 {cssRef, cssLen}。内存里的 settings 始终是完整内容，其它代码照常读 t.css。
+  // 只有确认已写进 IndexedDB 的内容才会从 localStorage 里拿掉；写入失败则保持原样存 localStorage。
+  const BIG_DB_NAME = 'book-excerpt-blobs';
+  const BIG_STORE = 'kv';
+  const BIG_CSS_MIN = 20000;
+  let _bigDbP = null;
+  const _bigSaved = new Map();     // 模板 id → 已确认写入 IndexedDB 的 css
+  const _bigPutting = new Map();   // 模板 id → 正在写入的 css
+  let _bigRetrySave = false;
+  function bigDb() {
+    if (_bigDbP) return _bigDbP;
+    _bigDbP = new Promise((resolve, reject) => {
+      let req;
+      try { req = mainWin.indexedDB.open(BIG_DB_NAME, 1); } catch (e) { reject(e); return; }
+      req.onupgradeneeded = () => { try { req.result.createObjectStore(BIG_STORE); } catch (e) {} };
+      req.onsuccess = () => resolve(req.result);
+      req.onerror = () => reject(req.error || new Error('IndexedDB 打开失败'));
+    });
+    _bigDbP.catch(() => { _bigDbP = null; });
+    return _bigDbP;
+  }
+  function bigTx(mode, fn) {
+    return bigDb().then(db => new Promise((resolve, reject) => {
+      const tx = db.transaction(BIG_STORE, mode);
+      let result;
+      const req = fn(tx.objectStore(BIG_STORE));
+      if (req) req.onsuccess = () => { result = req.result; };
+      tx.oncomplete = () => resolve(result);
+      tx.onerror = () => reject(tx.error || new Error('IndexedDB 写入失败'));
+      tx.onabort = () => reject(tx.error || new Error('IndexedDB 写入被中止'));
+    }));
+  }
+  const bigKey = id => 'tplcss:' + id;
+  function bigStore(id, css) {
+    if (_bigPutting.get(id) === css) return;
+    _bigPutting.set(id, css);
+    bigTx('readwrite', st => st.put({ css, savedAt: Date.now() }, bigKey(id))).then(() => {
+      if (_bigPutting.get(id) === css) { _bigPutting.delete(id); _bigSaved.set(id, css); }
+    }, e => {
+      if (_bigPutting.get(id) === css) _bigPutting.delete(id);
+      console.warn('[书摘] 模板内容写入 IndexedDB 失败', id, e);
+    }).then(() => {
+      // 全部写完：用精简后的内容重存一次，把大段 CSS 从 localStorage 里拿掉
+      if (!_bigPutting.size) { _bigRetrySave = false; try { saveSettings(settings); } catch (e) {} }
+    });
+  }
+  function bigForget(id) {
+    _bigSaved.delete(id); _bigPutting.delete(id);
+    bigTx('readwrite', st => st.delete(bigKey(id))).catch(() => {});
+  }
+  // 去掉只在内存里用的标记，得到完整内容的副本（同步到数据目录、导出时用）
+  function settingsPlain(s) {
+    if (!s || !Array.isArray(s.customTemplates)) return s;
+    return { ...s, customTemplates: s.customTemplates.map(t => {
+      if (!t || typeof t !== 'object') return t;
+      const { cssRef, cssLen, _cssPending, _cssMissing, ...rest } = t;
+      return rest;
+    }) };
+  }
+  // 写进 localStorage 的版本：大模板只留引用
+  function settingsForStorage(s) {
+    const list = s && s.customTemplates;
+    if (!Array.isArray(list) || !list.some(t => t && (t.cssRef || t._cssPending || t._cssMissing || (typeof t.css === 'string' && t.css.length >= BIG_CSS_MIN)))) return s;
+    return { ...s, customTemplates: list.map(t => {
+      if (!t || typeof t !== 'object') return t;
+      const { cssRef, cssLen, _cssPending, _cssMissing, ...rest } = t;
+      // 内容还没读出来 / 读取失败：保持引用不动，不能用空内容覆盖
+      if (_cssPending || _cssMissing) { const { css, ...r2 } = rest; return { ...r2, cssRef: cssRef || bigKey(t.id), ...(cssLen ? { cssLen } : {}) }; }
+      if (typeof t.css === 'string' && t.css.length >= BIG_CSS_MIN) {
+        if (_bigSaved.get(t.id) === t.css) { const { css, ...r2 } = rest; return { ...r2, cssRef: bigKey(t.id), cssLen: t.css.length }; }
+        bigStore(t.id, t.css);
+      }
+      return rest;
+    }) };
+  }
+  function bigPending() {
+    return Array.isArray(settings.customTemplates) && settings.customTemplates.some(t => t && t._cssPending);
+  }
+  let _bigHydrateP = null;
+  function hydrateBigCss() {
+    const todo = (settings.customTemplates || []).filter(t => t && t._cssPending);
+    if (!todo.length) return Promise.resolve();
+    const p = Promise.all(todo.map(t => bigTx('readonly', st => st.get(bigKey(t.id))).then(rec => {
+      const cur = (settings.customTemplates || []).find(x => x && x.id === t.id);
+      if (!cur || !cur._cssPending) return;
+      delete cur._cssPending;
+      if (rec && typeof rec.css === 'string') { cur.css = rec.css; _bigSaved.set(cur.id, rec.css); }
+      else cur._cssMissing = true;
+    }, e => {
+      const cur = (settings.customTemplates || []).find(x => x && x.id === t.id);
+      if (cur && cur._cssPending) { delete cur._cssPending; cur._cssMissing = true; }
+      console.warn('[书摘] 模板内容读取失败', t.id, e);
+    }))).then(() => {
+      try { injectCustomTemplateStyles(); } catch (e) {}
+      try { if (mainDoc.getElementById('be-card')) renderCard(lastText); } catch (e) {}
+      const miss = (settings.customTemplates || []).filter(t => t && t._cssMissing);
+      if (miss.length) { try { toast(`${miss.length} 个模板的内容读取失败：${miss.slice(0, 3).map(t => '「' + (t.name || '未命名') + '」').join('')}${miss.length > 3 ? ' 等' : ''}。可重新导入，或在 设置→通用→数据 从酒馆数据目录恢复。`, 'error', 12000); } catch (e) {} }
+    });
+    _bigHydrateP = p;
+    return p;
+  }
+  function approxMB(str) { return ((str ? str.length : 0) * 2 / 1048576).toFixed(1); }
   // 写失败不能再静默吞掉：之前图片塞在 settings 里撑爆 5MB 后，之后所有设置改动都悄悄存不进去
   let _settingsSaveWarned = false;
   const _imgTemp = new Map();          // 临时图片：key → {type, data}，见 imgCommitTemp
   const _imgCommitting = new Set();
   function saveSettings(s) {
     try { imgCommitTemp(s); } catch (e) {}
+    let json = '';
     try {
-      mainWin.localStorage.setItem(LS_SETTINGS, JSON.stringify(s));
+      json = JSON.stringify(settingsForStorage(s));
+      mainWin.localStorage.setItem(LS_SETTINGS, json);
       _settingsSaveWarned = false;
       try { scheduleMirror('settings'); } catch (e2) {}
     } catch (e) {
+      // 大模板正在写入 IndexedDB：写完后会用精简后的内容重存，这一次先不提示
+      if (_bigPutting.size) { _bigRetrySave = true; return; }
       console.warn('[BookExcerpt] 设置保存失败', e);
       if (!_settingsSaveWarned) {
         _settingsSaveWarned = true;
-        try { toast('设置没能保存：浏览器存储空间不足或被禁用', 'error'); } catch (e2) {}
+        let notesLen = 0;
+        try { notesLen = (mainWin.localStorage.getItem(LS_NOTES) || '').length; } catch (e2) {}
+        try { toast(`设置保存失败：浏览器本地存储空间不足或已被禁用。书摘设置约 ${approxMB(json)} MB，书摘笔记约 ${(notesLen * 2 / 1048576).toFixed(1)} MB。`, 'error', 10000); } catch (e2) {}
       }
     }
   }
@@ -394,7 +532,9 @@ $(() => {
       }
     }
     if (!force) await mirrorSnapshot('daily', 20 * 3600 * 1000).catch(() => {});
-    const data = kind === 'notes' ? loadNotes() : settings;
+    // 有模板内容还没读出来 / 读取失败时不上传设置：否则会用空内容覆盖数据目录里完整的那份
+    if (kind === 'settings' && (settings.customTemplates || []).some(t => t && (t._cssPending || t._cssMissing))) return;
+    const data = kind === 'notes' ? loadNotes() : settingsPlain(settings);
     const savedAt = Date.now();
     const payload = { app: 'book-excerpt', kind, v: 1, version: VERSION, savedAt, data };
     if (kind === 'settings') payload.images = mirrorMeta().images;
@@ -579,8 +719,19 @@ $(() => {
             await imgTx('readwrite', st => st.put({ type, data: buf }, key));
           } catch (e) { console.warn('[书摘] 恢复图片失败', key, e); }
         }
-        mainWin.localStorage.setItem(LS_SETTINGS, JSON.stringify(remote.settings.data));
-        settings = loadSettings();
+        // 备份里是完整内容，可能超出 localStorage：先让大模板内容进 IndexedDB，再按精简形式保存
+        const full = settingsPlain(remote.settings.data);
+        try { mainWin.localStorage.setItem(LS_SETTINGS, JSON.stringify(full)); settings = loadSettings(); }
+        catch (e) {
+          const keep = mainWin.localStorage.getItem(LS_SETTINGS);
+          try {
+            mainWin.localStorage.removeItem(LS_SETTINGS);
+            mainWin.localStorage.setItem(LS_SETTINGS, JSON.stringify({ ...full, customTemplates: [] }));
+            settings = loadSettings();
+            settings.customTemplates = (Array.isArray(full.customTemplates) ? full.customTemplates : []).filter(x => x && typeof x === 'object' && !Array.isArray(x));
+          } catch (e3) { if (keep != null) { try { mainWin.localStorage.setItem(LS_SETTINGS, keep); } catch (e4) {} } throw e; }
+        }
+        saveSettings(settings);
       }
       const m = mirrorMeta();
       if (remote.notes) m.synced.notes = remote.notes.savedAt;
@@ -589,6 +740,7 @@ $(() => {
     } finally {
       _mirrorSuspended = false;
     }
+    try { hydrateBigCss(); } catch (e) {}
     try { refreshAfterRestore(); } catch (e) {}
   }
   function refreshAfterRestore() {
@@ -658,6 +810,7 @@ $(() => {
   }
 
   let settings = loadSettings();
+  try { hydrateBigCss(); } catch (e) {}
 
   // ---------- 笔记数据 ----------
   // 把旧的 note.thought (string) 迁移成 note.thoughts (array)
@@ -5318,6 +5471,7 @@ $(() => {
   }
   // 把所有自定义模板的 CSS 拼进单独的 <style>
   function injectCustomTemplateStyles() {
+    try { loadFontStylesheets(); } catch (e) {}
     let el = mainDoc.getElementById('be-custom-style');
     if (!el) {
       el = mainDoc.createElement('style');
@@ -5461,10 +5615,37 @@ $(() => {
     }
     return out;
   }
+  // 文件选择框挂到页面上并保持引用，选完或取消后移除。
+  // 不挂到页面上的 input 在部分 WebView（TauriTavern、iOS）里点了没反应；在相册里停留较久时还可能被浏览器回收，选完图没有任何反应
+  const _fileInputs = new Set();
+  function keepFileInput(input) {
+    try {
+      input.style.cssText = 'position:absolute;left:-9999px;top:0;width:1px;height:1px;opacity:0;';
+      input.setAttribute('aria-hidden', 'true');
+      input.tabIndex = -1;
+      mainDoc.body.appendChild(input);
+      _fileInputs.add(input);
+      const drop = () => { mainWin.setTimeout(() => { _fileInputs.delete(input); try { input.remove(); } catch (e) {} }, 0); };
+      input.addEventListener('change', drop);
+      input.addEventListener('cancel', drop);
+      // 之前留下的（取消时不触发 cancel 的浏览器）：再开新的选择框时清掉
+      _fileInputs.forEach(x => { if (x !== input) { _fileInputs.delete(x); try { x.remove(); } catch (e) {} } });
+    } catch (e) {}
+    return input;
+  }
+  function readFileText(f) {
+    if (f && typeof f.text === 'function') return f.text();
+    return new Promise((resolve, reject) => {
+      const fr = new mainWin.FileReader();
+      fr.onload = () => resolve(String(fr.result || ''));
+      fr.onerror = () => reject(fr.error || new Error('读取失败'));
+      fr.readAsText(f);
+    });
+  }
   function pickImageFile() {
     return new Promise(resolve => {
       const input = mainDoc.createElement('input');
-      input.type = 'file';
+      input.type = 'file'; keepFileInput(input);
       input.accept = 'image/*';
       input.addEventListener('change', e => resolve((e.target.files && e.target.files[0]) || null));
       input.click();
@@ -6580,6 +6761,8 @@ $(() => {
   // 需要已经排好版（clone 已放进导出用的 iframe、宽度已定）才能量出每个字在哪一行。
   function splitCardHlForExport(root) {
     const doc = root.ownerDocument;
+    // 先把所有高亮都量完，再统一拆分：量和拆交替进行时，每量一个都要把整张卡片重新排版一次
+    const jobs = [];
     root.querySelectorAll('.be-card-hl').forEach(span => {
       const cls = span.className;
       const css = span.getAttribute('style') || '';
@@ -6605,6 +6788,9 @@ $(() => {
         }
       });
       if (segs.length <= 1) return; // 本来就在一行内，不用拆
+      jobs.push({ span, cls, css, segs });
+    });
+    jobs.forEach(({ span, cls, css, segs }) => {
       const wraps = [];
       for (let k = segs.length - 1; k >= 0; k--) {
         const sg = segs[k];
@@ -7090,9 +7276,14 @@ $(() => {
     // 优先沿用上次实际使用的样式/颜色，没用过则回退到设置里的默认
     const useStyle = opts.style || settings.lastStyle || settings.highlightStyle;
     const useColor = opts.color != null ? opts.color : (settings.lastColor || '');
+    // 跨多个节点的划线要记下每一段的文字（还原时逐段匹配）。包裹前先算好，和笔记一次存进去，
+    // 不用包裹后再把全部笔记重存一遍；笔记仍在包裹显示之前保存
+    let preSegs = null;
+    try { preSegs = rangeSegments(range); } catch (e) { preSegs = null; }
     const note = addNote({
       type: 'highlight',
       text,
+      ...(preSegs && preSegs.length > 1 ? { segments: preSegs } : {}),
       thoughts: [],
       thoughtOnly,
       msgId,
@@ -7108,14 +7299,45 @@ $(() => {
       const spans = wrapRange(range, note.id, useStyle, settings.stripStyle, false, thoughtOnly, useColor);
       if (spans && spans.length > 1) {
         const segments = spans.map(s => s.textContent).filter(t => t && t.replace(/\s/g, ''));
-        updateNote(ctx.charKey, note.id, { segments });
+        if (!preSegs || preSegs.join('\u0001') !== segments.join('\u0001')) updateNote(ctx.charKey, note.id, { segments });
         note.segments = segments;
+      } else if (preSegs && preSegs.length > 1) {
+        updateNote(ctx.charKey, note.id, { segments: undefined });
+        delete note.segments;
       }
     } catch (e) { console.warn('[BookExcerpt] wrap failed', e); }
     try { apiEmit('highlight:created', { note: apiClone({ ...note, charKey: ctx.charKey || 'unknown' }) }); } catch (e) {}
     return note;
   }
 
+  // wrapRange 会把选区包成哪几段（只算不改页面）。能整体包成一个 span 时返回 null
+  function rangeSegments(range) {
+    const sc = range.startContainer, ec = range.endContainer;
+    const sp = sc.nodeType === 3 ? sc.parentNode : sc;
+    const ep = ec.nodeType === 3 ? ec.parentNode : ec;
+    if (sp === ep) return null;
+    const doc = sc.ownerDocument || mainDoc;
+    const root = range.commonAncestorContainer;
+    const walker = doc.createTreeWalker(root.nodeType === 1 ? root : root.parentNode, NodeFilter.SHOW_TEXT, {
+      acceptNode(node) {
+        if (!node.nodeValue) return NodeFilter.FILTER_REJECT;
+        if (!range.intersectsNode(node)) return NodeFilter.FILTER_REJECT;
+        if (node.parentElement && node.parentElement.closest('.be-highlight')) return NodeFilter.FILTER_REJECT;
+        return NodeFilter.FILTER_ACCEPT;
+      }
+    });
+    const out = [];
+    let node;
+    while ((node = walker.nextNode())) {
+      let from = 0, to = node.nodeValue.length;
+      if (node === sc && sc.nodeType === 3) from = range.startOffset;
+      if (node === ec && ec.nodeType === 3) to = range.endOffset;
+      if (to <= from) continue;
+      const seg = node.nodeValue.slice(from, to);
+      if (seg.replace(/\s/g, '')) out.push(seg);
+    }
+    return out;
+  }
   function wrapRange(range, id, style = 'underline', strip = true, hasThought = false, thoughtOnly = false, color = '') {
     // 选区所在的实际 document——正常情况下就是 mainDoc；若来自状态栏 iframe 则是那个 iframe 自己的 document，
     // 包裹用的 <span>/TreeWalker 都要用这个 document 创建，不能永远假设是 mainDoc
@@ -8475,7 +8697,7 @@ $(() => {
     syncSaveMode();
     reNew('#be-src-avatar-upload', () => {
       const inp = mainDoc.createElement('input');
-      inp.type = 'file';
+      inp.type = 'file'; keepFileInput(inp);
       inp.accept = 'image/*';
       inp.addEventListener('change', async ev => {
         const f = ev.target.files && ev.target.files[0];
@@ -9452,7 +9674,7 @@ $(() => {
   }
   function handleAvatarClickUpload() {
     const input = mainDoc.createElement('input');
-    input.type = 'file';
+    input.type = 'file'; keepFileInput(input);
     input.accept = 'image/*';
     input.addEventListener('change', async e => {
       const f = e.target.files && e.target.files[0];
@@ -9888,10 +10110,15 @@ $(() => {
     if (run && run !== _exportRun) throw new Error('已中止');
     _exportStage = name;
   }
+  let _exportClone = null;
   function abortExport() {
     _exportRun++;
     try { _exportIframe && _exportIframe.remove(); } catch (e) {}
     _exportIframe = null;
+    // 备用绘制方式留在酒馆页面里的东西：离屏的卡片副本、截图库自己建的整页副本 iframe
+    try { _exportClone && _exportClone.remove(); } catch (e) {}
+    _exportClone = null;
+    try { mainDoc.querySelectorAll('body > iframe.html2canvas-container').forEach(f => f.remove()); } catch (e) {}
   }
   async function renderInSandbox(card, bg, dpr, h2c, parts) {
     const run = _exportRun;
@@ -10168,6 +10395,7 @@ $(() => {
           clone.style.zoom = '';
           if (Number(settings.cardWidth) > 0) { clone.style.width = Number(settings.cardWidth) + 'px'; clone.style.maxWidth = 'none'; }
           mainDoc.body.appendChild(clone);
+          _exportClone = clone;
           try { void clone.offsetHeight; splitCardHlForExport(clone); } catch (e) {}
           try {
             await processAvatarInClone(clone, mainDoc, dpr);
@@ -10179,10 +10407,17 @@ $(() => {
               useCORS: true,
               allowTaint: !_exportNoTaint,
               imageTimeout: 0,
-              logging: false
+              logging: false,
+              // 截图库会先把整个页面复制一份再画。酒馆页面很大（楼层多、其它插件的界面和 iframe 多）时，
+              // 这一步会长时间占住页面，期间酒馆的按钮都点不动。只保留卡片副本和样式，其余一律不复制
+              ignoreElements: el => {
+                try { return el.parentElement === mainDoc.body && el !== clone && !/^(STYLE|LINK)$/.test(el.tagName); } catch (e) { return false; }
+              }
             }), 15000, '生成图片');
           } finally {
             try { clone.remove(); } catch (e) {}
+            if (_exportClone === clone) _exportClone = null;
+            try { mainDoc.querySelectorAll('body > iframe.html2canvas-container').forEach(f => f.remove()); } catch (e) {}
           }
         }
         if (timedOut) return;
@@ -10315,7 +10550,7 @@ $(() => {
       const rec = { ...info, at: Date.now(), frames: [] };
       const list = (mainWin.__beSwapDiag = mainWin.__beSwapDiag || []);
       list.push(rec);
-      while (list.length > 8) list.shift();
+      while (list.length > 4) list.shift();
       const t0 = mainWin.performance.now();
       let last = t0;
       const tick = () => {
@@ -10628,7 +10863,7 @@ $(() => {
       mask.id = MASK_ID;
       mask.className = 'be-import-tpl-mask';
       mask.innerHTML = `
-        <div class="be-import-tpl-box">
+        <div class="be-import-tpl-box be-imp-box">
           <div class="be-src-title">保存当前配色</div>
           <div class="be-src-field">
             <label>配色名称</label>
@@ -11366,15 +11601,20 @@ $(() => {
   // 从 QQ / 微信存下来的 .json 常被标成 application/octet-stream，在选择器里是灰的选不了。选进来再按内容判断格式
   function pickTextFiles(multiple, cb) {
     const input = mainDoc.createElement('input');
-    input.type = 'file';
+    input.type = 'file'; keepFileInput(input);
     input.multiple = !!multiple;
     input.addEventListener('change', async () => {
       const files = Array.from(input.files || []);
       if (!files.length) return;
       const entries = [];
+      const bad = [];
       for (const f of files) {
-        try { entries.push({ name: f.name, text: await f.text() }); } catch (e) { entries.push({ name: f.name, text: '' }); }
+        let text = '';
+        try { text = await readFileText(f); } catch (e) { text = ''; }
+        if (text) entries.push({ name: f.name, text }); else bad.push(f.name);
       }
+      if (bad.length) toast(`${bad.length} 个文件读取失败或内容为空：${bad.slice(0, 3).join('、')}${bad.length > 3 ? ' 等' : ''}`, 'error', 8000);
+      if (!entries.length) return;
       cb(entries);
     });
     input.click();
@@ -11398,7 +11638,7 @@ $(() => {
       mask.id = MASK_ID;
       mask.className = 'be-import-tpl-mask';
       mask.innerHTML = `
-        <div class="be-import-tpl-box">
+        <div class="be-import-tpl-box be-imp-box">
           <div class="be-src-title">导入自定义字体</div>
           <div class="be-src-field">
             <label>字体名称</label>
@@ -11670,6 +11910,7 @@ $(() => {
     const editing = !!editId;
     const existing = editing ? (settings.customTemplates || []).find(t => t.id === editId) : null;
     if (editing && !existing) { toast('找不到这个模板', 'error'); return; }
+    if (existing && (existing._cssPending || existing._cssMissing)) { toast(existing._cssPending ? '模板内容正在读取，请稍后再试。' : '此模板的内容读取失败，无法编辑。可重新导入。', 'warning'); return; }
     const dev = !!settings.creatorMode;
     let mask = mainDoc.getElementById('be-import-tpl-mask');
     if (!mask) {
@@ -11838,6 +12079,7 @@ $(() => {
 
   function deleteCustomTemplate(tid) {
     const doomed = (settings.customTemplates || []).find(t => t.id === tid);
+    try { bigForget(tid); } catch (e) {}
     if (doomed && doomed.slotImages) Object.values(doomed.slotImages).forEach(imgForget);
     const list = (settings.customTemplates || []).filter(t => t.id !== tid);
     settings.customTemplates = list;
@@ -12089,7 +12331,7 @@ $(() => {
             <button type="button" class="be-radio-opt ${settings.sourceScope==='chat'?'active':''}" data-v="chat">每个聊天</button>
           </div>
         </div>
-        ${hint('用户名、作者、书名、章名是否按角色或聊天分开保存。切换后需重新填写。')}
+        ${hint('仅决定上方出处（用户名、作者、书名、章名）的保存范围：全部共用一份、每个角色一份、或每个聊天一份。不影响划线和笔记。切换后出处需重新填写。')}
 
         <div class="be-subh">水印</div>
         <div class="be-row">
@@ -12476,6 +12718,7 @@ $(() => {
       saveSettings(settings);
       if (mainDoc.getElementById('be-card')) renderCard(lastText);
     });
+    if (body.querySelector('.be-font-card')) loadFontStylesheets(true);   // 字体列表可见：全部挂上，切换不用等
     body.querySelectorAll('.be-font-card').forEach(el => {
       if (el.id === 'be-font-import') return;
       el.addEventListener('click', () => {
@@ -12648,7 +12891,7 @@ $(() => {
     });
     body.querySelector('#be-avatar-upload')?.addEventListener('click', () => {
       const inp = mainDoc.createElement('input');
-      inp.type = 'file';
+      inp.type = 'file'; keepFileInput(inp);
       inp.accept = 'image/*';
       inp.addEventListener('change', async ev => {
         const f = ev.target.files && ev.target.files[0];
@@ -13345,7 +13588,7 @@ $(() => {
   }
   function importTemplateBundle() {
     const input = mainDoc.createElement('input');
-    input.type = 'file';   // 不设 accept：见 pickTextFiles
+    input.type = 'file'; keepFileInput(input);   // 不设 accept：见 pickTextFiles
     input.addEventListener('change', e => {
       const f = e.target.files[0]; if (!f) return;
       const fr = new FileReader();
@@ -13773,7 +14016,7 @@ $(() => {
   }
   function importNotes() {
     const input = mainDoc.createElement('input');
-    input.type = 'file';   // 不设 accept：见 pickTextFiles
+    input.type = 'file'; keepFileInput(input);   // 不设 accept：见 pickTextFiles
     input.addEventListener('change', e => {
       const f = e.target.files[0]; if (!f) return;
       const fr = new FileReader();
@@ -13897,7 +14140,7 @@ $(() => {
     if (!k) return '';
     let fam = '';
     if (String(k).startsWith('custom-')) fam = (settings.customFonts || []).find(x => 'custom-' + x.id === k)?.fontFamily || '';
-    else if (FONTS[k] && k !== 'follow_theme') fam = FONTS[k].css;
+    else if (FONTS[k] && k !== 'follow_theme') { fam = FONTS[k].css; ensureFontSheet(k); }
     return fam ? String(fam).replace(/"/g, "'") : '';
   }
   // 文字颜色那排：书摘自己的颜色（划线色系 + 卡片配色的字色）
@@ -16085,7 +16328,7 @@ $(() => {
   // ----- 图片：读取、后台处理（裁剪 / 滤镜 / 遮罩 / 相框 / 阴影） -----
   function layPickImage(cb) {
     const input = mainDoc.createElement('input');
-    input.type = 'file'; input.accept = 'image/*';
+    input.type = 'file'; keepFileInput(input); input.accept = 'image/*';
     input.addEventListener('change', async () => {
       const f = input.files && input.files[0];
       if (!f) return;
@@ -16841,7 +17084,7 @@ $(() => {
     if (!a) return;
     const ref = await new Promise(res => {
       const input = mainDoc.createElement('input');
-      input.type = 'file'; input.accept = 'image/*';
+      input.type = 'file'; keepFileInput(input); input.accept = 'image/*';
       input.addEventListener('change', async () => {
         const f = input.files && input.files[0];
         if (!f) return res(null);
@@ -16938,6 +17181,7 @@ $(() => {
           </div>
           <div class="flex-container">
             <div class="menu_button menu_button_icon" data-be-act="diag"><i class="fa-solid fa-gauge"></i><span>复制切换动效诊断（测试版临时）</span></div>
+            <div class="menu_button menu_button_icon" data-be-act="diagclear"><i class="fa-solid fa-eraser"></i><span>清空诊断记录</span></div>
           </div>
           <small>书摘 v${VERSION}。「书摘笔记」打不开时，可在这里导出数据或检查数据。</small>
         </div>`;
@@ -16949,9 +17193,10 @@ $(() => {
         else if (act === 'settings') { try { openPanel('settings'); } catch (err) { toast('设置页打开失败：' + errBrief(err), 'error', 20000); } }
         else if (act === 'export') exportRawData();
         else if (act === 'check') runDataCheck();
+        else if (act === 'diagclear') { mainWin.__beSwapDiag = []; toast('诊断记录已清空', 'success', 3000); }
         else if (act === 'diag') {
           const txt = swapDiagText();
-          if (!(mainWin.__beSwapDiag || []).length) { toast('还没有记录：先在书摘设置页切换几次分类，再回来点这里', 'info', 6000); return; }
+          if (!(mainWin.__beSwapDiag || []).length) { toast('暂无记录。请先在书摘设置页切换分类，再点击此按钮。', 'info', 6000); return; }
           const fallback = () => { try { triggerDownload(new Blob([txt], { type: 'text/plain' }), '书摘动效诊断.txt'); toast('无法写入剪贴板，已改为下载文件', 'info', 5000); } catch (e2) { toast('复制失败', 'error'); } };
           try { mainWin.navigator.clipboard.writeText(txt).then(() => toast('已复制，可直接粘贴发送', 'success', 4000), fallback); } catch (e2) { fallback(); }
         }
@@ -16976,6 +17221,12 @@ $(() => {
       }
       if (!Object.keys(raw).length) { toast('浏览器中没有书摘数据', 'info'); return; }
       const payload = { app: 'book-excerpt', kind: 'raw-export', version: VERSION, exportedAt: Date.now(), raw };
+      // 大模板的内容不在 localStorage 里：从内存补进导出文件
+      try {
+        const big = {};
+        (settings.customTemplates || []).forEach(t => { if (t && typeof t.css === 'string' && t.css.length >= BIG_CSS_MIN) big[t.id] = t.css; });
+        if (Object.keys(big).length) payload.templateCss = big;
+      } catch (e2) {}
       const blob = new Blob([JSON.stringify(payload)], { type: 'application/json' });
       triggerDownload(blob, `书摘全部数据_${formatDate().replace(/\//g, '')}.json`);
       toast('已导出', 'success');
