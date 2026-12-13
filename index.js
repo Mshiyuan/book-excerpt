@@ -264,6 +264,17 @@ $(() => {
             .forEach(el => { if (el) curCss += ' ' + (mainWin.getComputedStyle(el).fontFamily || ''); });
         } catch (e) {}
         const tpls = (typeof settings === 'object' && settings && Array.isArray(settings.customTemplates)) ? settings.customTemplates : [];
+        // 其余没挂的：只预取进浏览器缓存（不解析、不生效），之后切换字体时样式表不用再等网络
+        mainWin.setTimeout(() => {
+          try {
+            keys.forEach(k => {
+              if (mainDoc.getElementById(`be-font-${k}`) || mainDoc.getElementById(`be-fontpre-${k}`)) return;
+              const pl = mainDoc.createElement('link');
+              pl.id = `be-fontpre-${k}`; pl.rel = 'prefetch'; pl.setAttribute('as', 'style'); pl.href = FONTS[k].stylesheet;
+              mainDoc.head.appendChild(pl);
+            });
+          } catch (e) {}
+        }, 1500);
         keys.forEach(k => {
           const fam = famOf(k);
           if (k === cur || (fam && curCss.indexOf(fam) >= 0) ||
@@ -335,7 +346,7 @@ $(() => {
       }
       // 内容存在 IndexedDB 里的大模板：先标记为待读取，由 hydrateBigCss 异步补上
       s.customTemplates.forEach(t => {
-        if (t.cssRef && typeof t.css !== 'string') { t.css = ''; t._cssPending = true; }
+        if (t.cssRef && typeof t.css !== 'string') { t.css = ''; t._cssPending = true; _bigCompact = true; }
         else { delete t._cssPending; delete t._cssMissing; }
       });
       return s;
@@ -346,6 +357,8 @@ $(() => {
   // 导入几个就存满，之后所有设置都保存失败、重开后模板消失。CSS 不短于 BIG_CSS_MIN 的模板，内容改存 IndexedDB，
   // localStorage 里只留 {cssRef, cssLen}。内存里的 settings 始终是完整内容，其它代码照常读 t.css。
   // 只有确认已写进 IndexedDB 的内容才会从 localStorage 里拿掉；写入失败则保持原样存 localStorage。
+  // 只在 localStorage 存不下完整内容时才这样做（_bigCompact）：存得下的用户数据形式和旧版本完全一样，
+  // 换回旧版本、脚本版与扩展版新旧混用都不受影响。
   const BIG_DB_NAME = 'book-excerpt-blobs';
   const BIG_STORE = 'kv';
   const BIG_CSS_MIN = 20000;
@@ -353,6 +366,7 @@ $(() => {
   const _bigSaved = new Map();     // 模板 id → 已确认写入 IndexedDB 的 css
   const _bigPutting = new Map();   // 模板 id → 正在写入的 css
   let _bigRetrySave = false;
+  let _bigCompact = false;         // 完整内容存不下（或上次已经是精简形式）：之后直接按精简形式保存
   function bigDb() {
     if (_bigDbP) return _bigDbP;
     _bigDbP = new Promise((resolve, reject) => {
@@ -403,7 +417,18 @@ $(() => {
       return rest;
     }) };
   }
-  // 写进 localStorage 的版本：大模板只留引用
+  // 写进 localStorage 的完整版本：内容都在（还没读出来 / 读取失败的保持引用，不能用空内容覆盖）
+  function settingsInline(s) {
+    const list = s && s.customTemplates;
+    if (!Array.isArray(list) || !list.some(t => t && (t.cssRef || t._cssPending || t._cssMissing))) return s;
+    return { ...s, customTemplates: list.map(t => {
+      if (!t || typeof t !== 'object') return t;
+      const { cssRef, cssLen, _cssPending, _cssMissing, ...rest } = t;
+      if (_cssPending || _cssMissing) { const { css, ...r2 } = rest; return { ...r2, cssRef: cssRef || bigKey(t.id), ...(cssLen ? { cssLen } : {}) }; }
+      return rest;
+    }) };
+  }
+  // 写进 localStorage 的精简版本：大模板只留引用
   function settingsForStorage(s) {
     const list = s && s.customTemplates;
     if (!Array.isArray(list) || !list.some(t => t && (t.cssRef || t._cssPending || t._cssMissing || (typeof t.css === 'string' && t.css.length >= BIG_CSS_MIN)))) return s;
@@ -453,8 +478,21 @@ $(() => {
   function saveSettings(s) {
     try { imgCommitTemp(s); } catch (e) {}
     let json = '';
+    // 先按完整内容保存（和旧版本的数据形式一样）；存不下才把大模板内容挪到 IndexedDB
+    if (!_bigCompact) {
+      try {
+        json = JSON.stringify(settingsInline(s));
+        mainWin.localStorage.setItem(LS_SETTINGS, json);
+        _settingsSaveWarned = false;
+        try { scheduleMirror('settings'); } catch (e2) {}
+        return;
+      } catch (e) {
+        const hasBig = Array.isArray(s && s.customTemplates) && s.customTemplates.some(t => t && typeof t.css === 'string' && t.css.length >= BIG_CSS_MIN);
+        if (hasBig) _bigCompact = true;   // 没有大模板时精简也省不出空间，直接走下面的失败提示
+      }
+    }
     try {
-      json = JSON.stringify(settingsForStorage(s));
+      json = JSON.stringify(_bigCompact ? settingsForStorage(s) : settingsInline(s));
       mainWin.localStorage.setItem(LS_SETTINGS, json);
       _settingsSaveWarned = false;
       try { scheduleMirror('settings'); } catch (e2) {}
@@ -532,7 +570,7 @@ $(() => {
     if (!force && !(mirrorMeta().synced || {})[kind]) {
       const existing = await mirrorFetch(MIRROR_FILES[kind]).catch(() => null);
       if (existing && existing.app === 'book-excerpt') {
-        if (!_mirrorBlockedWarned) { _mirrorBlockedWarned = true; try { toast('酒馆数据目录里已有另一份书摘备份，没有自动覆盖。可在 设置→通用→数据 里恢复或手动备份', 'warning'); } catch (e) {} }
+        if (!_mirrorBlockedWarned) { _mirrorBlockedWarned = true; try { toast('酒馆数据目录中已有另一份书摘备份，未自动覆盖。可在 设置→通用→数据 里恢复或手动备份', 'warning'); } catch (e) {} }
         return;
       }
     }
@@ -1982,7 +2020,7 @@ $(() => {
   // 跳回原楼层：同聊天直接跳；别的聊天/别的角色先确认（可勾「以后不再提醒」）再切过去。
   // 楼层没渲染（酒馆只显示最近若干楼）时用 /chat-jump 让酒馆自己加载再滚过去。
   async function jumpToNote(note, charKey) {
-    if (!canJumpToNote(note)) { toast('这条笔记没有记录楼层，无法跳转', 'info'); return; }
+    if (!canJumpToNote(note)) { toast('该笔记未记录楼层，无法跳转', 'info'); return; }
     const rd = readerForNote(note, charKey || note.charKey);
     if (rd) return jumpInReader(rd, note);
     const raw = stContext();
@@ -1995,7 +2033,7 @@ $(() => {
     const group = (!sameChat && note.chatId && Array.isArray(raw?.groups)) ? raw.groups.find(g => g && Array.isArray(g.chats) && g.chats.includes(note.chatId)) : null;
     const otherChar = !sameChat && !group && !!key && key !== (ctx.charKey || 'unknown');
     const otherChat = !sameChat && !!note.chatId && note.chatId !== ctx.chatId;
-    if (group && raw.groupId !== group.id) { toast(`这条在群聊「${group.name || note.chatId}」里，请先打开这个群聊再跳`, 'warning'); return; }
+    if (group && raw.groupId !== group.id) { toast(`该划线位于群聊「${group.name || note.chatId}」，请先打开该群聊`, 'warning'); return; }
     if (otherChar || otherChat) {
       const name = group ? (group.name || note.chatId) : ((notes[key] && notes[key].name) || key);
       let chIdx = -1;
@@ -2004,7 +2042,7 @@ $(() => {
         if (chIdx < 0 || typeof raw?.selectCharacterById !== 'function') { toast(`找不到角色「${name}」，可能已被删除或改名`, 'warning'); return; }
       }
       const openFn = group ? raw?.openGroupChat : raw?.openCharacterChat;
-      if (note.chatId && typeof openFn !== 'function') { toast(`这条在聊天「${note.chatId}」里，请先打开那个聊天`, 'warning'); return; }
+      if (note.chatId && typeof openFn !== 'function') { toast(`该划线位于聊天「${note.chatId}」，请先打开该聊天`, 'warning'); return; }
       if (!settings.jumpNoConfirm) {
         const where = otherChar ? `角色「${name}」的聊天「${note.chatId || '（未知）'}」` : `聊天「${note.chatId}」`;
         const r = await beConfirm({ title: '跳到原文', text: `这条在${where}里，要切换过去吗？`, okText: '切换过去', remember: '以后不再提醒' });
@@ -2021,7 +2059,7 @@ $(() => {
         if (note.chatId && getStContext().chatId !== note.chatId) {
           if (group) await stContext().openGroupChat(group.id, note.chatId);
           else await stContext().openCharacterChat(note.chatId);
-          if (!await beWait(() => getStContext().chatId === note.chatId, 6000)) { toast(`没能打开聊天「${note.chatId}」，可能已被删除或改名`, 'warning'); return; }
+          if (!await beWait(() => getStContext().chatId === note.chatId, 6000)) { toast(`聊天「${note.chatId}」打开失败，可能已被删除或改名`, 'warning'); return; }
         }
       } catch (e) { toast('打开聊天失败：' + (e?.message || e), 'error'); return; }
       await new Promise(r => setTimeout(r, 500));
@@ -2184,12 +2222,12 @@ $(() => {
     if (spans) {
       const rv = revealSpan(spans[0]);
       scrollInto(rv.el, 'center', true);
-      if (rv.hidden) { toast('这条划线在隐藏的内容里，已定位到所在位置', 'info'); return; }
+      if (rv.hidden) { toast('该划线位于隐藏内容中，已定位到所在位置', 'info'); return; }
       // 平滑滚动途中闪会看不到：等聊天区滚动停下（最多 1.2 秒）再闪一下
       await waitScrollStill();
       spans.forEach(sp => { sp.classList.remove('be-jump-flash'); void sp.offsetWidth; sp.classList.add('be-jump-flash'); });
       setTimeout(() => spans.forEach(sp => sp.classList.remove('be-jump-flash')), 900);
-      if (rv.opened) toast('这条划线在折叠内容里，已展开', 'info');
+      if (rv.opened) toast('该划线位于折叠内容中，已展开', 'info');
       return;
     }
     // 页面上没找到划线：到聊天数据里按原文查它实际在哪一楼、哪个回复版本
@@ -7261,7 +7299,7 @@ $(() => {
     const rdHere = readerOf(range.startContainer);
     if (!rdHere) return createHighlightIn(null, text, range, opts);
     const rc = rdHere.ctx();
-    if (!rc) { toast('这个阅读界面没有提供角色和存档信息，无法记录', 'warning'); return null; }
+    if (!rc) { toast('当前阅读界面未提供角色和存档信息，无法记录', 'warning'); return null; }
     return withCtx(rc, () => createHighlightIn(rdHere, text, range, opts));
   }
   function createHighlightIn(rdHere, text, range, opts) {
@@ -8344,7 +8382,7 @@ $(() => {
     const box = mask.querySelector('#be-src-presets');
     const commitNew = () => {
       const name = (box.querySelector('.be-src-preset-name')?.value || '').trim();
-      if (!name) { toast('给组合起个名字', 'info'); return; }
+      if (!name) { toast('请输入组合名称', 'info'); return; }
       const p = { id: 'sp' + Date.now().toString(36), name, ...sourcePresetFromForm(mask) };
       const list = (Array.isArray(settings.sourcePresets) ? settings.sourcePresets : []).filter(x => x.name !== name);
       list.push(p);
@@ -8724,7 +8762,7 @@ $(() => {
       inp.click();
     });
     reNew('#be-src-avatar-clear', async () => {
-      if (!settings.customAvatar) { toast('还没上传头像', 'info'); return; }
+      if (!settings.customAvatar) { toast('尚未上传头像', 'info'); return; }
       if (!(await beConfirm({ text: '清除自定义头像？', okText: '清除' })).ok) return;
       clearCustomAvatar();
       updateAvatarPreview();
@@ -11843,7 +11881,7 @@ $(() => {
   }
   function openCssFloatEditor(tplId) {
     const tpl = (settings.customTemplates || []).find(t => t.id === tplId);
-    if (!tpl) { toast('找不到这个模板', 'error'); return; }
+    if (!tpl) { toast('未找到该模板', 'error'); return; }
     // 要有卡片可看才叫"实时预览"：切到这个模板，没有摘录文本时先垫一段示例文字
     settings.template = `custom-${tplId}`;
     saveSettings(settings);
@@ -11918,7 +11956,7 @@ $(() => {
   function openImportTemplateDialog(editId) {
     const editing = !!editId;
     const existing = editing ? (settings.customTemplates || []).find(t => t.id === editId) : null;
-    if (editing && !existing) { toast('找不到这个模板', 'error'); return; }
+    if (editing && !existing) { toast('未找到该模板', 'error'); return; }
     if (existing && (existing._cssPending || existing._cssMissing)) { toast(existing._cssPending ? '模板内容正在读取，请稍后再试。' : '此模板的内容读取失败，无法编辑。可重新导入。', 'warning'); return; }
     const dev = !!settings.creatorMode;
     let mask = mainDoc.getElementById('be-import-tpl-mask');
@@ -12019,7 +12057,7 @@ $(() => {
     // 不是单个 CSS 模板的 JSON（自由排版 / 多个模板 / 整包）：不往 CSS 框里填，直接按批量导入处理
     // （以前把整份排版 JSON 当 CSS 存下来，排版只能改 CSS，几 MB 的文本还会拖慢甚至卡住页面）
     const importOther = async (fileName, text) => {
-      if (editing) { toast('这是自由排版或多个模板的文件，请在模板列表用「批量导入」', 'error'); return; }
+      if (editing) { toast('该文件为自由排版或多个模板，请在模板列表使用「批量导入」', 'error'); return; }
       const fsel = mask.querySelector('#be-imp-folder');
       close();
       await importTemplateTexts([{ name: fileName, text }], fsel ? { folder: fsel.value } : {});
@@ -13158,7 +13196,7 @@ $(() => {
       let remote, stamp = null;
       try { remote = await mirrorFetchAll(); stamp = await mirrorFetch(MIRROR_STAMP).catch(() => null); } catch (err) { toast('读取备份失败：' + (err?.message || err), 'error'); return; }
       const hist = ((stamp && Array.isArray(stamp.history) && stamp.history) || mirrorMeta().history || []).slice(0, HIST_MAX);
-      if (!remote.notes && !remote.settings && !hist.length) { toast('酒馆数据目录里还没有备份', 'info'); return; }
+      if (!remote.notes && !remote.settings && !hist.length) { toast('酒馆数据目录中没有备份', 'info'); return; }
       let pick = 'latest';
       if (hist.length) {
         const lines = [];
@@ -13171,7 +13209,7 @@ $(() => {
       }
       if (pick !== 'latest') {
         const h = await mirrorFetch(MIRROR_HIST(Number(pick.slice(1)))).catch(() => null);
-        if (!h || h.app !== 'book-excerpt') { toast('读取这份历史备份失败', 'error'); return; }
+        if (!h || h.app !== 'book-excerpt') { toast('历史备份读取失败', 'error'); return; }
         remote = { notes: h.notes || null, settings: h.settings || null };
       }
       if (!(await beConfirm({ text: `用这份备份（${describeBackup(remote)}）覆盖当前浏览器的笔记和设置？`, okText: '覆盖' })).ok) return;
@@ -13838,7 +13876,7 @@ $(() => {
     panel.querySelector('#be-rv-next')?.addEventListener('click', () => {
       const nx = pickReviewNote(reviewState.charKey, note && note.id);
       if (nx) { reviewState.current = nx; markReviewed(nx.charKey, nx.note.id); }
-      else toast('只有这一条', 'info');
+      else toast('仅有一条', 'info');
       renderPanel();
     });
     panel.querySelector('#be-rv-jump')?.addEventListener('click', () => jumpToNote(note, cur.charKey));
@@ -17444,7 +17482,7 @@ $(() => {
     restoreReaders();
     const sel = `.be-highlight[data-be-id="${note.id}"]`;
     const sp = await beWait(() => (r.root() || root).querySelector(sel), 1500);
-    if (!sp) { toast('已跳到那一楼，但没找到划线（原文可能改过）', 'info'); return; }
+    if (!sp) { toast('已定位到该楼层，未找到划线（原文可能已被修改）', 'info'); return; }
     scrollInto(sp, 'center', true);
     await new Promise(res => setTimeout(res, 400));
     const spans = (r.root() || root).querySelectorAll(sel);
