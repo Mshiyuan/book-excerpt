@@ -6238,68 +6238,67 @@ $(() => {
     const rects = range.getClientRects();
     return rects.length ? rects[rects.length - 1] : range.getBoundingClientRect();
   }
-  // 选区的一端跑到聊天区之外（顶部栏、底部输入栏）时，按文档顺序会连带选中中间的全部消息。两种来源：
-  // ① 选中后滑动页面，选区的一端滑出屏幕，再拖动另一端时，手机浏览器按屏幕边缘的位置重新取这一端，落在顶部栏或输入栏上；
-  // ② 拖动时手指直接落在顶部栏或输入栏上。
-  // 处理：①恢复成滑出屏幕前的那一端（_selGood 记着上一次两端都在聊天区内的选区）；②收回到聊天区可见范围边缘的那行文字
+  // 手机上选中文字后滑动页面，选区的一端滑出屏幕；再拖动另一端时，浏览器按屏幕外的坐标重新取这一端，
+  // 取不到文字，结果落在别处（第一条消息的头像、背景层、顶部栏、输入栏），按文档顺序就连带选中了中间的全部消息。
+  // 手指直接拖到顶部栏或输入栏上也是同样的结果。
+  // 判定：一端在消息正文里，另一端不在任何消息正文里，并且它在聊天区之外或者在屏幕之外。
+  // 处理：上一次的那一端（_selGood 记着两端都在正文里的选区）已滑出屏幕时恢复它；否则，落在聊天区之外的，收回到可见范围边缘的那行文字
   let _selGood = null;
   function clampSelectionToChat(sel, range) {
     try {
       const chat = mainDoc.getElementById('chat');
       if (!chat) return range;
-      const sIn = chat.contains(range.startContainer), eIn = chat.contains(range.endContainer);
-      if (sIn && eIn) {
+      const elOf = (n) => n && (n.nodeType === 1 ? n : n.parentElement);
+      const inText = (n) => { const el = elOf(n); return !!(el && chat.contains(el) && el.closest('.mes_text')); };
+      const sT = inText(range.startContainer), eT = inText(range.endContainer);
+      if (sT && eT) {
         _selGood = { sc: range.startContainer, so: range.startOffset, ec: range.endContainer, eo: range.endOffset };
         return range;
       }
-      if (sIn === eIn) return range;
-      // ① 上一次的那一端仍在文档里，且已经滑出聊天区可见范围：恢复它
+      if (sT === eT) return range;
+      const cr = chat.getBoundingClientRect();
+      const bad = sT ? range.endContainer : range.startContainer;
+      const badEl = elOf(bad);
+      const outsideChat = !badEl || !chat.contains(badEl);
+      if (!outsideChat) {
+        const br = badEl.getBoundingClientRect();
+        if (!(br.bottom <= cr.top + 2 || br.top >= cr.bottom - 2)) return range;    // 在屏幕内：是手指实际拖到的位置，不处理
+      }
+      const apply = (sc, so, ec, eo) => {
+        const r = mainDoc.createRange();
+        r.setStart(sc, so); r.setEnd(ec, eo);
+        if (r.collapsed) return null;
+        sel.setBaseAndExtent(sc, so, ec, eo);
+        return sel.rangeCount ? sel.getRangeAt(0) : r;
+      };
+      // 上一次的那一端仍在文档里，且已经滑出聊天区可见范围：恢复它
       const g = _selGood;
-      if (g) {
-        const node = sIn ? g.ec : g.sc, off = sIn ? g.eo : g.so;
-        if (node && node.isConnected && chat.contains(node)) {
-          const pr = mainDoc.createRange();
-          pr.setStart(node, off); pr.setEnd(node, off);
-          let rc = pr.getClientRects()[0];
-          if (!rc) { const el = node.nodeType === 1 ? node : node.parentElement; rc = el && el.getBoundingClientRect(); }
-          const cr0 = chat.getBoundingClientRect();
-          const offscreen = rc && (sIn ? rc.top >= cr0.bottom - 2 : rc.bottom <= cr0.top + 2);
-          if (offscreen) {
-            const back = mainDoc.createRange();
-            if (sIn) { back.setStart(range.startContainer, range.startOffset); back.setEnd(node, off); }
-            else { back.setStart(node, off); back.setEnd(range.endContainer, range.endOffset); }
-            if (!back.collapsed) {
-              sel.setBaseAndExtent(back.startContainer, back.startOffset, back.endContainer, back.endOffset);
-              return sel.rangeCount ? sel.getRangeAt(0) : back;
-            }
-          }
+      const node = g && (sT ? g.ec : g.sc), off = g && (sT ? g.eo : g.so);
+      if (node && node.isConnected && inText(node)) {
+        const pr = mainDoc.createRange();
+        pr.setStart(node, off); pr.setEnd(node, off);
+        const rc = pr.getClientRects()[0] || elOf(node).getBoundingClientRect();
+        const offscreen = sT ? rc.top >= cr.bottom - 2 : rc.bottom <= cr.top + 2;
+        if (offscreen) {
+          const fixed = sT ? apply(range.startContainer, range.startOffset, node, off) : apply(node, off, range.endContainer, range.endOffset);
+          if (fixed) return fixed;
         }
       }
-      const kept = sIn ? range.startContainer : range.endContainer;
-      const keptEl = kept.nodeType === 1 ? kept : kept.parentElement;
-      if (!keptEl || !keptEl.closest('.mes_text')) return range;
-      const cr = chat.getBoundingClientRect();
+      // 收回到聊天区可见范围边缘的那行文字：终点从底边往上找，起点从顶边往下找
       const caretAt = (x, y) => {
         if (mainDoc.caretPositionFromPoint) { const p = mainDoc.caretPositionFromPoint(x, y); return p ? [p.offsetNode, p.offset] : null; }
         if (mainDoc.caretRangeFromPoint) { const r = mainDoc.caretRangeFromPoint(x, y); return r ? [r.startContainer, r.startOffset] : null; }
         return null;
       };
-      // 终点越界：从可见范围底边往上找；起点越界：从顶边往下找
       let hit = null;
       for (let i = 0; i < 24 && !hit; i++) {
-        const y = sIn ? cr.bottom - 4 - i * 8 : cr.top + 4 + i * 8;
+        const y = sT ? cr.bottom - 4 - i * 8 : cr.top + 4 + i * 8;
         if (y < cr.top || y > cr.bottom) break;
-        const c = caretAt(sIn ? cr.right - 24 : cr.left + 24, y);
-        const el = c && (c[0].nodeType === 1 ? c[0] : c[0].parentElement);
-        if (el && chat.contains(el) && el.closest('.mes_text')) hit = c;
+        const c = caretAt(sT ? cr.right - 24 : cr.left + 24, y);
+        if (c && inText(c[0])) hit = c;
       }
       if (!hit) return range;
-      const fixed = mainDoc.createRange();
-      if (sIn) { fixed.setStart(range.startContainer, range.startOffset); fixed.setEnd(hit[0], hit[1]); }
-      else { fixed.setStart(hit[0], hit[1]); fixed.setEnd(range.endContainer, range.endOffset); }
-      if (fixed.collapsed) return range;
-      sel.setBaseAndExtent(fixed.startContainer, fixed.startOffset, fixed.endContainer, fixed.endOffset);
-      return sel.rangeCount ? sel.getRangeAt(0) : fixed;
+      return (sT ? apply(range.startContainer, range.startOffset, hit[0], hit[1]) : apply(hit[0], hit[1], range.endContainer, range.endOffset)) || range;
     } catch (e) { return range; }
   }
   function checkSelection() {
