@@ -48,6 +48,10 @@ $(() => {
     pickEnabled: true,             // 两点选线：划线浮动栏多一个"设为开头/设为结尾"，长句用它、短句照常拖选
     underlineColor: '#95b6d6',
     markerColor: '#ffdc6e',
+    themeFollow: true,             // 主题色跟随酒馆美化（取美化的引用文字颜色）；关闭后用 themeColor
+    hlCustomStyles: [],            // 自定义划线样式：[{id, name, css}]，css 为声明列表
+    maskCustomText: '',            // 打码形式「文字」的默认替换内容（空：用户名→user，角色名→char）
+    maskCssStyles: [],             // 自定义打码样式：[{id, name, char, css}]
     themeColor: '#95b6d6',         // 插件自身UI主题色（--be-accent），跟 underlineColor 解耦，默认值保持一致避免老用户升级视觉跳变
     followTavernTheme: true,       // 划线相关浮动栏仿酒馆下拉框样式；不影响设置面板/笔记本/主题色
     creatorMode: true,             // 开发者模式：模板列表出现编辑CSS按钮，悬浮窗实时预览 + 类名查询器
@@ -164,11 +168,6 @@ $(() => {
       name: '霞鹜文楷',
       css: '"LXGW WenKai", "Kaiti SC", "STKaiti", cursive',
       stylesheet: 'https://fontsapi.zeoseven.com/292/main/result.css'
-    },
-    cangerjinkai: {
-      name: '仓耳今楷',
-      css: '"TsangerJinKai05", "Kaiti SC", "STKaiti", cursive',
-      stylesheet: 'https://fontsapi.zeoseven.com/14/main/result.css'
     },
     sans: {
       name: '思源黑体',
@@ -323,6 +322,10 @@ $(() => {
       const s = { ...DEFAULT_SETTINGS, ...parsed };
       // 已移除「马赛克」形式，旧设置归一到涂黑
       if (s.maskStyle === 'mosaic') s.maskStyle = 'block';
+      // 已移除内置字体「仓耳今楷」（字体服务上已无此字体），旧设置改用同为楷体的霞鹜文楷
+      if (s.font === 'cangerjinkai') s.font = 'wenkai';
+      // 主题色跟随美化（新增，默认开）：已经自选过主题色的保持自选
+      if (parsed.themeFollow === undefined) s.themeFollow = !(parsed.themeColor && String(parsed.themeColor).toLowerCase() !== '#95b6d6');
       // 旧的 maskAuto 单开关（同时管 user+char）→ 拆成 maskUser / maskChar
       if (parsed.maskAuto !== undefined && parsed.maskUser === undefined && parsed.maskChar === undefined) {
         s.maskUser = s.maskChar = (parsed.maskAuto !== false);
@@ -1524,13 +1527,47 @@ $(() => {
   function maskWordOverride(name) {
     const map = (settings.maskWordStyle && typeof settings.maskWordStyle === 'object') ? settings.maskWordStyle : {};
     const ov = map[String(name)];
-    return (ov && ['block', 'symbol', 'custom'].includes(ov.style)) ? ov : null;
+    return (ov && maskStyleValid(ov.style)) ? ov : null;
+  }
+  function maskStyleValid(style) {
+    if (['block', 'symbol', 'custom', 'text'].includes(style)) return true;
+    return typeof style === 'string' && style.startsWith('css-') && maskCssList().some(s => 'css-' + s.id === style);
+  }
+  function maskStyleName(style) {
+    if (MASK_STYLE_NAMES[style]) return MASK_STYLE_NAMES[style];
+    const d = maskCssList().find(s => 'css-' + s.id === style);
+    return d ? (d.name || '自定义样式') : '默认';
+  }
+  // 「文字」形式下没有单独填替换内容的词：用户名 → user，角色名 → char，其余按字数用 ● 代替
+  function maskRoleText(name) {
+    try {
+      const ctx = getContext(), src = getSourceValues();
+      const n = String(name).trim();
+      if (n && (n === String(ctx.userName || '').trim() || n === String(src.sourceUser || '').trim())) return 'user';
+      if (n && (n === String(ctx.charName || '').trim() || n === String(src.sourceAuthor || '').trim())) return 'char';
+    } catch (e) {}
+    return '●'.repeat(Math.max(1, [...String(name)].length));
+  }
+  // 打码形式的选项（设置面板、编辑出处、单个词的菜单共用）
+  function maskStyleOptions() {
+    return [['block', '涂黑'], ['symbol', '符号'], ['custom', '自定义符号'], ['text', '文字']].concat(maskCssList().map(s => ['css-' + s.id, s.name || '自定义样式']));
   }
   function maskGlyph(name) {
     const ov = maskWordOverride(name);
-    const style = (ov && ov.style) || settings.maskStyle || 'block';
+    let style = (ov && ov.style) || settings.maskStyle || 'block';
+    if (!maskStyleValid(style)) style = 'block';
     const len = Math.max(1, [...String(name)].length);
     const wAttr = `data-mask-word="${escapeHtml(name)}"`;
+    if (style === 'text') {
+      const rep = (ov && ov.char) || String(settings.maskCustomText || '').trim() || maskRoleText(name);
+      return `<span class="be-mask be-mask-text" ${wAttr}>${escapeHtml(rep)}</span>`;
+    }
+    if (style.startsWith('css-')) {
+      const def = maskCssList().find(s => 'css-' + s.id === style);
+      const chars = [...String((def && def.char) || '').trim()];
+      if (!chars.length) return `<span class="be-mask be-mask-css be-mask-cssbox be-mkc-${def.id}" ${wAttr} style="width:${visualEmWidth(name)}em"></span>`;
+      return `<span class="be-mask be-mask-css be-mkc-${def.id}" ${wAttr}>${escapeHtml(chars.length === 1 ? chars[0].repeat(len) : chars.join(''))}</span>`;
+    }
     if (style === 'symbol' || style === 'custom') {
       const customChar = (ov && ov.char) || settings.maskCustomChar || '';
       const sym = (style === 'custom' ? ([...String(customChar).trim()][0]) : '') || '●';
@@ -1542,14 +1579,14 @@ $(() => {
     return String(settings.maskExtra || '').split(/[,，、;；\s]+/).map(w => w.trim()).filter(Boolean);
   }
   // ---- 打码词 chip：每个要打码的词一枚，点开可单独指定样式（设置面板和编辑出处共用） ----
-  const MASK_STYLE_NAMES = { block: '涂黑', symbol: '符号', custom: '自定义' };
+  const MASK_STYLE_NAMES = { block: '涂黑', symbol: '符号', custom: '自定义符号', text: '文字' };
   function maskChipsHtml(openWord, over) {
     const targets = buildMaskTargets(over);
     if (!targets.length) return `<div class="be-mask-chips-empty">还没有要打码的词</div>`;
     const extra = new Set(maskExtraWords());
     const chips = targets.map(w => {
       const ov = maskWordOverride(w);
-      const tag = ov ? MASK_STYLE_NAMES[ov.style] : '默认';
+      const tag = ov ? maskStyleName(ov.style) : '默认';
       return `<button type="button" class="be-mask-chip${ov ? ' custom' : ''}${w === openWord ? ' open' : ''}" data-w="${escapeHtml(w)}">${escapeHtml(w)}<em>${tag}</em></button>`;
     }).join('');
     let menu = '';
@@ -1558,8 +1595,9 @@ $(() => {
       const cur = ov ? ov.style : '';
       const opt = (v, label) => `<button type="button" class="be-radio-opt ${cur === v ? 'active' : ''}" data-ms="${v}">${label}</button>`;
       menu = `<div class="be-mask-chip-menu" data-w="${escapeHtml(openWord)}">
-        <div class="be-radio-group">${opt('', '默认')}${opt('block', '涂黑')}${opt('symbol', '符号')}${opt('custom', '自定义')}</div>
+        <div class="be-radio-group be-radio-wrap">${opt('', '默认')}${maskStyleOptions().map(([v, n]) => opt(v, escapeHtml(n))).join('')}</div>
         ${cur === 'custom' ? `<input type="text" class="be-mask-chip-char" maxlength="2" placeholder="符号" value="${escapeHtml((ov && ov.char) || '')}">` : ''}
+        ${cur === 'text' ? `<input type="text" class="be-mask-chip-char be-mask-chip-text" maxlength="40" placeholder="替换为" value="${escapeHtml((ov && ov.char) || '')}">` : ''}
         ${extra.has(openWord) ? `<button type="button" class="be-mask-chip-del" title="不再打码这个词"><i class="fa-solid fa-trash-can"></i></button>` : ''}
       </div>`;
     }
@@ -1568,7 +1606,11 @@ $(() => {
   function setMaskWordStyle(word, style, ch) {
     if (!settings.maskWordStyle || typeof settings.maskWordStyle !== 'object') settings.maskWordStyle = {};
     if (!style) delete settings.maskWordStyle[word];
-    else settings.maskWordStyle[word] = { style, char: style === 'custom' ? (ch != null ? ch : ((settings.maskWordStyle[word] || {}).char || '')) : '' };
+    else {
+      const prev = settings.maskWordStyle[word] || {};
+      const keeps = style === 'custom' || style === 'text';
+      settings.maskWordStyle[word] = { style, char: keeps ? (ch != null ? ch : (prev.style === style ? (prev.char || '') : '')) : '' };
+    }
   }
   function removeMaskExtraWord(word) {
     settings.maskExtra = maskExtraWords().filter(w => w !== word).join('，');
@@ -1595,7 +1637,7 @@ $(() => {
       const inp = e.target.closest('.be-mask-chip-char');
       if (!inp) return;
       const w = inp.closest('.be-mask-chip-menu').getAttribute('data-w');
-      setMaskWordStyle(w, 'custom', inp.value.trim());
+      setMaskWordStyle(w, inp.classList.contains('be-mask-chip-text') ? 'text' : 'custom', inp.value.trim());
       saveSettings(settings);
       onChange && onChange();
     });
@@ -2417,6 +2459,86 @@ $(() => {
     const svg = `<svg xmlns='http://www.w3.org/2000/svg' width='24' height='5' viewBox='0 0 24 5'><path d='M0,2.5 Q6,-0.5 12,2.5 T24,2.5' stroke='${c}' stroke-width='1.2' fill='none' stroke-linecap='round'/></svg>`;
     return `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`;
   }
+  // 荧光笔：盖满字高的半透明色块，上下边缘不规则，两端颜色略深。必须写 width/height（同波浪线）
+  function markerDataUri(color) {
+    const c = color || '#ffdc6e';
+    const svg = `<svg xmlns='http://www.w3.org/2000/svg' width='100' height='20' viewBox='0 0 100 20' preserveAspectRatio='none'><defs><linearGradient id='g' x1='0' x2='1' y1='0' y2='0'><stop offset='0' stop-color='${c}' stop-opacity='0.62'/><stop offset='0.035' stop-color='${c}' stop-opacity='0.4'/><stop offset='0.965' stop-color='${c}' stop-opacity='0.4'/><stop offset='1' stop-color='${c}' stop-opacity='0.62'/></linearGradient></defs><path fill='url(#g)' d='M0.6,2.4 C8,1.2 15,2.6 26,1.7 S47,2.9 60,1.5 S84,2.6 99.2,1.9 C99.8,7 99.5,13 100,18 C91,19.2 78,17.6 64,18.7 S38,17.5 24,18.8 S7,17.6 0.2,18.4 C0.5,13 0,7 0.6,2.4 Z'/></svg>`;
+    return `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`;
+  }
+  // ---- 主题色：开着「主题色跟随美化」时用采样到的美化颜色，否则用自选的 themeColor ----
+  function themeAccent() {
+    if (settings.themeFollow !== false) {
+      if (themeAccent._v == null) { try { themeAccent._v = mainWin.localStorage.getItem(`${SCRIPT_ID}:accent`) || ''; } catch (e) { themeAccent._v = ''; } }
+      if (/^#[0-9a-f]{6}$/i.test(themeAccent._v)) return themeAccent._v;
+    }
+    return settings.themeColor || '#95b6d6';
+  }
+  function rgbStrToHex(str) {
+    const m = /rgba?\(\s*([\d.]+)[\s,]+([\d.]+)[\s,]+([\d.]+)(?:[\s,/]+([\d.]+%?))?/.exec(String(str || ''));
+    if (!m) return '';
+    let a = m[4] == null ? 1 : (String(m[4]).endsWith('%') ? parseFloat(m[4]) / 100 : parseFloat(m[4]));
+    if (!(a >= 0.3)) return '';
+    return '#' + [m[1], m[2], m[3]].map(v => Math.max(0, Math.min(255, Math.round(+v))).toString(16).padStart(2, '0')).join('');
+  }
+  function hexSaturation(hex) {
+    const r = parseInt(hex.slice(1, 3), 16), g = parseInt(hex.slice(3, 5), 16), b = parseInt(hex.slice(5, 7), 16);
+    const mx = Math.max(r, g, b), mn = Math.min(r, g, b);
+    return mx ? (mx - mn) / mx : 0;
+  }
+  // 现场采样：放一个不可见的「消息正文里的引用文字」探针，读美化实际给它的颜色；再依次看酒馆的引用色 / 下划线色 / 强调色变量。
+  // 优先取有彩度的颜色；全是灰阶（美化本身是单色）就用第一个。
+  function sampleTavernAccent() {
+    const cands = [];
+    const probe = mainDoc.createElement('div');
+    probe.id = 'be-accent-probe';
+    probe.className = 'mes';
+    probe.style.cssText = 'position:absolute;left:-9999px;top:0;visibility:hidden;pointer-events:none;';
+    probe.innerHTML = '<div class="mes_block"><div class="mes_text"><q>a</q><span></span></div></div>';
+    try {
+      mainDoc.body.appendChild(probe);
+      const push = c => { const h = rgbStrToHex(c); if (h) cands.push(h); };
+      push(mainWin.getComputedStyle(probe.querySelector('q')).color);
+      const sp = probe.querySelector('span');
+      ['--SmartThemeQuoteColor', '--SmartThemeUnderlineColor', '--SmartThemeEmColor'].forEach(v => {
+        sp.style.color = ''; sp.style.color = `var(${v})`;
+        if (sp.style.color) push(mainWin.getComputedStyle(sp).color);
+      });
+    } catch (e) {}
+    try { probe.remove(); } catch (e) {}
+    return cands.find(h => hexSaturation(h) >= 0.12) || cands[0] || '';
+  }
+  let _accentT = 0;
+  function refreshTavernAccent() {
+    if (settings.themeFollow === false) return;
+    let c = '';
+    try { c = sampleTavernAccent(); } catch (e) {}
+    if (!c || c === themeAccent._v) return;
+    themeAccent._v = c;
+    try { mainWin.localStorage.setItem(`${SCRIPT_ID}:accent`, c); } catch (e) {}
+    refreshStyle();
+  }
+  function scheduleAccentResample() {
+    if (settings.themeFollow === false) return;
+    clearTimeout(_accentT);
+    _accentT = setTimeout(refreshTavernAccent, 500);
+  }
+  // ---- 用户自定义样式片段（划线样式 / 打码样式）：只收声明，不收选择器 ----
+  function cssDecls(css) {
+    return String(css || '').replace(/\/\*[\s\S]*?\*\//g, '').replace(/@import[^;]*;?/gi, '').replace(/[{}<>]/g, '').trim();
+  }
+  function hlCustomList() { return (Array.isArray(settings.hlCustomStyles) ? settings.hlCustomStyles : []).filter(s => s && s.id); }
+  function maskCssList() { return (Array.isArray(settings.maskCssStyles) ? settings.maskCssStyles : []).filter(s => s && s.id); }
+  // 划线样式名 → 实际使用的样式（自定义样式被删除后回退到下划线）
+  function hlStyleOf(style) {
+    const s = String(style || 'underline');
+    if (s.startsWith('custom-')) return hlCustomList().some(x => 'custom-' + x.id === s) ? s : 'underline';
+    return s;
+  }
+  function userSnippetCss() {
+    const hl = hlCustomList().map(s => `.be-highlight.style-custom-${s.id}:not(.thought-only):not(.be-hl-clear), .be-hl-sample.sample-custom-${s.id} { ${cssDecls(s.css)} }`);
+    const mk = maskCssList().map(s => `.be-card .be-mask.be-mkc-${s.id}, .be-snip-sample .be-mask.be-mkc-${s.id} { ${cssDecls(s.css)} }`);
+    return hl.concat(mk).join('\n');
+  }
   function dashDataUri(color) {
     const c = color || '#ffdc6e';
     // 12 宽 viewBox：line 长度 7，间距 5，比浏览器原生 dashed 间距更宽
@@ -2428,8 +2550,10 @@ $(() => {
   // 注意：--be-accent 只驱动"插件自己UI"（设置面板/笔记本/悬浮按钮等），跟卡片本身的配色方案完全独立；
   // 之前这里直接读 underlineColor 导致"改划线颜色"意外带着把插件UI主题色也改了，现在拆成独立的 themeColor 字段。
   function buildStyle() {
-    const accent = settings.themeColor || '#95b6d6';
+    const accent = themeAccent();
     const marker  = settings.markerColor || '#ffdc6e';
+    const markerUri = markerDataUri(marker);
+    const markerAutoUri = markerDataUri(accent);
     const thoughtLine = settings.thoughtLineColor || marker;
     const wavyUri = wavyDataUri(accent);
     const dashUri = dashDataUri(thoughtLine);
@@ -2649,11 +2773,31 @@ $(() => {
       content: ''; position: absolute; left: 2px; right: 2px; bottom: 0; height: 2px; background: currentColor;
     }
     .be-hl-sample.sample-bold, .be-chl-ico-b { font-weight: 900; }
-    /* 荧光笔示意：只铺字的下半截，颜色跟插件主题色 */
+    /* 荧光笔示意：盖满字高的半透明色块，颜色跟插件主题色 */
     .be-hl-sample.sample-marker, .be-chl-ico-m {
-      background: linear-gradient(to bottom, transparent 60%, var(--be-marker-sample) 60%, var(--be-marker-sample) 88%, transparent 88%);
-      --be-marker-sample: color-mix(in srgb, var(--be-accent) 60%, transparent);
+      background: var(--be-marker-sample);
+      border-radius: 3px 5px 4px 6px;
+      --be-marker-sample: color-mix(in srgb, var(--be-accent) 45%, transparent);
     }
+    /* 颜色列表里的两个特殊项：自适应（跟随主题色）、透明（只记录不显示） */
+    .be-hl-col.be-hl-col-auto {
+      background: var(--be-accent); color: #fff;
+      font-size: 11px; font-weight: 700; line-height: 18px; text-align: center;
+    }
+    .be-hl-col.be-hl-col-clear {
+      background: linear-gradient(to top right, transparent calc(50% - 1px), currentColor calc(50% - 1px), currentColor calc(50% + 1px), transparent calc(50% + 1px));
+      border: 1px dashed currentColor; color: var(--be-float-fg, #fff); opacity: 0.75;
+    }
+    .be-hl-col.be-hl-col-clear.active { opacity: 1; border-style: solid; }
+    /* 自定义划线样式：未选颜色时 var(--be-line) 取主题色 */
+    .be-highlight[class*="style-custom-"] { --be-line: var(--be-accent); }
+    /* 透明：划线照常保存、可点开，不显示线条 */
+    .be-highlight.be-hl-clear:not(.thought-only) {
+      border-bottom-color: transparent !important; background-image: none !important;
+      text-decoration-color: transparent !important; box-shadow: none !important; filter: none !important;
+    }
+    /* 自适应：荧光笔取主题色（下划线、波浪线未选颜色时本来就取主题色） */
+    .be-highlight.be-hl-auto.style-marker:not(.thought-only) { background-image: url("${markerAutoUri}") !important; }
     /* 卡片二次高亮的新样式：只改字色，不画线也不铺底 */
     .be-highlight.style-fontcolor { border-bottom: none; background: none; }
     .be-highlight.style-none { border-bottom: none; background: none; }
@@ -2774,15 +2918,15 @@ $(() => {
     .be-thought-boost .be-highlight.has-thought:not(.thought-only) {
       filter: brightness(1.18) saturate(1.15);
     }
-    /* 荧光笔样式（用 --be-line-soft 变量） */
-    /* 纯色块 + 不重复铺 + 定高定位（55%~95% 这一段），不用带透明断点的渐变：
-       html2canvas 按倍率画渐变/重复铺时会在块的上沿漏出一根细线 */
+    /* 荧光笔样式：一张拉伸铺满的 SVG（边缘不规则、两端略深），盖满字高；每一行各铺一张，行首行尾各超出 0.15em。
+       颜色写在 SVG 里，单条改色时由 applySpanColor 换内联 background-image */
     .be-highlight.style-marker {
-      background-image: linear-gradient(var(--be-line-soft, var(--be-marker-soft)), var(--be-line-soft, var(--be-marker-soft)));
+      background-image: url("${markerUri}");
       background-repeat: no-repeat;
-      background-size: 100% 40%;
-      background-position: 0 91.667%;
-      border-radius: 1px;
+      background-size: 100% 100%;
+      background-position: 0 0;
+      -webkit-box-decoration-break: clone; box-decoration-break: clone;
+      padding: 0 0.15em; margin: 0 -0.15em;
     }
     .be-highlight.style-marker.has-thought {
       filter: brightness(1.1) saturate(1.2);
@@ -2817,10 +2961,10 @@ $(() => {
       border-bottom: 2px solid var(--be-line, var(--be-accent)) !important;
     }
     .be-highlight.strip-style.style-marker {
-      background-image: linear-gradient(var(--be-line-soft, var(--be-marker-soft)), var(--be-line-soft, var(--be-marker-soft))) !important;
+      background-image: url("${markerUri}");
       background-repeat: no-repeat !important;
-      background-size: 100% 40% !important;
-      background-position: 0 91.667% !important;
+      background-size: 100% 100% !important;
+      background-position: 0 0 !important;
     }
     .be-highlight.strip-style q::before,
     .be-highlight.strip-style q::after { content: '' !important; }
@@ -3498,6 +3642,24 @@ $(() => {
     /* 符号/自定义符号：纯文字替换 */
     .be-card .be-mask-symbol,
     .be-card .be-mask-custom { letter-spacing: 0.04em; opacity: 0.82; }
+    /* 自定义打码样式：没填字符时是一个定宽空盒，外观由用户的 CSS 决定 */
+    .be-mask-cssbox { display: inline-block; height: 1em; vertical-align: -0.12em; }
+    .be-radio-group.be-radio-wrap { flex-wrap: wrap; }
+    /* 自定义样式列表（划线样式 / 打码样式） */
+    .be-snip-list { display: flex; flex-direction: column; gap: 6px; margin: 4px 0 8px; }
+    .be-snip-row {
+      display: flex; align-items: center; gap: 10px;
+      padding: 8px 10px; border-radius: 8px;
+      background: var(--be-panel-row-bg); color: var(--be-panel-fg);
+    }
+    .be-snip-sample { flex: 0 0 auto; min-width: 44px; text-align: center; font-size: 14px; }
+    .be-snip-sample .be-hl-sample { color: inherit; width: auto; padding: 0 2px; }
+    .be-snip-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; }
+    .be-form-field { display: block; margin-top: 10px; }
+    .be-form-field > span { display: block; font-size: 12px; opacity: 0.75; margin-bottom: 4px; }
+    .be-form-field textarea.be-text-in { width: 100%; min-height: 110px; box-sizing: border-box; font-family: ui-monospace, Menlo, Consolas, monospace; font-size: 12px; line-height: 1.5; resize: vertical; }
+    .be-form-field input.be-text-in { width: 100%; box-sizing: border-box; }
+    .be-form-hint { font-size: 11px; opacity: 0.65; margin-top: 4px; line-height: 1.5; }
     #be-card .be-mask { cursor: pointer; }
     /* 打码词 chip（设置面板 / 编辑出处） */
     .be-mask-chips { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
@@ -5251,10 +5413,19 @@ $(() => {
       border-left: 3px solid var(--be-panel-divider);
       padding-left: 10px;
       word-break: break-word;
-      white-space: pre-line;                 /* 保留原文的分段换行 */
-      display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; line-clamp: 3;
-      overflow: hidden;                      /* 列表里最多显示 3 行，超出以省略号结尾；点开条目看全文 */
+      white-space: pre-wrap;                 /* 保留原文的分段换行和段首缩进 */
     }
+    .be-note-qt {
+      display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; line-clamp: 3;
+      overflow: hidden;                      /* 列表里最多显示 3 行，超出以省略号结尾；可在列表内展开 */
+    }
+    .be-note-quote.open .be-note-qt { display: block; -webkit-line-clamp: unset; line-clamp: unset; overflow: visible; }
+    .be-note-fold {
+      display: inline-block; background: none; border: none; box-shadow: none;
+      padding: 4px 8px 4px 0; margin: 2px 0 0; min-width: 0;
+      font-size: 12px; line-height: 1.4; color: var(--be-accent); cursor: pointer;
+    }
+    .be-note-fold[hidden] { display: none; }
     .be-note-quote.plain { border-left: none; padding-left: 0; }
     .be-para-gap { display: block; height: 0.7em; }
     .be-note-more {
@@ -5543,7 +5714,7 @@ $(() => {
       mainDoc.head.appendChild(el);
     }
     const list = Array.isArray(settings.customTemplates) ? settings.customTemplates : [];
-    el.textContent = list.map(t => `\n/* ${(t.name||'').replace(/\*\//g,'')} */\n${applySlotImagesToCss(t, t.css || '')}`).join('\n');
+    el.textContent = list.map(t => `\n/* ${(t.name||'').replace(/\*\//g,'')} */\n${applySlotImagesToCss(t, t.css || '')}`).join('\n') + '\n' + userSnippetCss();
   }
   // 主题色/划线色变了时调用一下，把变量重写
   function refreshStyle() {
@@ -6105,11 +6276,14 @@ $(() => {
      'padding-bottom', '--be-line', '--be-line-soft'].forEach(p => {
       try { span.style.removeProperty(p); } catch (e) {}
     });
-    if (!color) return;
-    if (style === 'underline') {
+    // 两个特殊颜色：transparent 不显示线条；auto 跟随主题色（由样式表处理，不写内联颜色）
+    span.classList.toggle('be-hl-clear', color === 'transparent');
+    span.classList.toggle('be-hl-auto', color === 'auto');
+    if (!color || color === 'transparent' || color === 'auto') return;
+    if (style === 'underline' || String(style).startsWith('custom-')) {
       span.style.setProperty('--be-line', color);
     } else if (style === 'marker') {
-      span.style.setProperty('--be-line-soft', hexA(color, 0.55));
+      span.style.setProperty('background-image', `url("${markerDataUri(color)}")`, 'important');
     } else if (style === 'wavy') {
       // wavy 需要重设 SVG dataURI（颜色嵌在 SVG 里）
       span.style.setProperty('background-image', `url("${wavyDataUri(color)}")`, 'important');
@@ -6123,8 +6297,8 @@ $(() => {
     const spans = queryAllHighlightSpans(`.be-highlight[data-be-id="${noteId}"]`);
     spans.forEach(span => {
       // 切换 style-class
-      span.classList.remove('style-underline', 'style-wavy', 'style-marker');
-      span.classList.add(`style-${newStyle || 'underline'}`);
+      Array.from(span.classList).forEach(c => { if (c.startsWith('style-')) span.classList.remove(c); });
+      span.classList.add(`style-${hlStyleOf(newStyle)}`);
       applySpanColor(span, newStyle, newColor);
     });
     updateNote(note.charKey, noteId, { style: newStyle, color: newColor });
@@ -6272,6 +6446,7 @@ $(() => {
           const t = m.target.nodeType === 1 ? m.target : m.target.parentElement;
           if (t && t.id && t.id.startsWith('be-')) continue; // 自己注入的样式变化不算
           invalidateTavernStyleCache();
+          scheduleAccentResample();
           return;
         }
       });
@@ -6876,13 +7051,17 @@ $(() => {
         w.setAttribute('style', css);
         w.style.paddingLeft = '0';
         w.style.paddingRight = '0';
+        // 荧光笔：每一行各自左右超出 0.15em（外边距抵消，不改变排版）
+        if (/\bstyle-marker\b/.test(cls)) { w.style.padding = '0 0.15em'; w.style.margin = '0 -0.15em'; }
         target.parentNode.insertBefore(w, target);
         w.appendChild(target);
         wraps.unshift(w);
       }
       // 原来整段左右各 1px 内边距，只保留在首尾，排版宽度不变
-      wraps[0].style.paddingLeft = '1px';
-      wraps[wraps.length - 1].style.paddingRight = '1px';
+      if (!/\bstyle-marker\b/.test(cls)) {
+        wraps[0].style.paddingLeft = '1px';
+        wraps[wraps.length - 1].style.paddingRight = '1px';
+      }
       span.className = '';
       span.removeAttribute('style');
     });
@@ -7417,6 +7596,7 @@ $(() => {
     // 选区所在的实际 document——正常情况下就是 mainDoc；若来自状态栏 iframe 则是那个 iframe 自己的 document，
     // 包裹用的 <span>/TreeWalker 都要用这个 document 创建，不能永远假设是 mainDoc
     const doc = (range.startContainer && range.startContainer.ownerDocument) || mainDoc;
+    style = hlStyleOf(style);
     const className = `be-highlight style-${style}${strip ? ' strip-style' : ''}${hasThought ? ' has-thought' : ''}${thoughtOnly ? ' thought-only' : ''}`;
     const attachHandlers = (span) => {
       span.className = className;
@@ -7822,7 +8002,7 @@ $(() => {
     const curStyle = note.style || 'underline';
     const curColor = String(note.color || '').toLowerCase();
     const isThoughtOnly = !!note.thoughtOnly;
-    const initialCustomColor = note.color || settings.underlineColor || '#c9a76a';
+    const initialCustomColor = (/^#[0-9a-f]{6}$/i.test(note.color || '') ? note.color : '') || settings.underlineColor || '#c9a76a';
     bar.innerHTML = `
       <div class="be-hl-row1">
         <button data-act="copy">复制</button>
@@ -7838,7 +8018,10 @@ $(() => {
         <button class="be-hl-st ${curStyle==='underline'?'active':''}" data-st="underline" title="下划线"><span class="be-hl-sample sample-underline">A</span></button>
         <button class="be-hl-st ${curStyle==='wavy'?'active':''}" data-st="wavy" title="波浪线"><span class="be-hl-sample sample-wavy">A</span></button>
         <button class="be-hl-st ${curStyle==='marker'?'active':''}" data-st="marker" title="荧光笔"><span class="be-hl-sample sample-marker">A</span></button>
+        ${hlCustomList().map(s => `<button class="be-hl-st ${curStyle===('custom-'+s.id)?'active':''}" data-st="custom-${s.id}" title="${escapeHtml(s.name || '自定义样式')}"><span class="be-hl-sample sample-custom-${s.id}">A</span></button>`).join('')}
         <span class="be-hl-divider"></span>
+        <button class="be-hl-col be-hl-col-auto ${curColor==='auto'?'active':''}" data-col="auto" title="自适应：跟随主题色">A</button>
+        <button class="be-hl-col be-hl-col-clear ${curColor==='transparent'?'active':''}" data-col="transparent" title="透明：保留划线记录，不显示线条"></button>
         ${getPaletteColors().map(c => `<button class="be-hl-col ${curColor===c.toLowerCase()?'active':''}" data-col="${c}" style="background:${c};"></button>`).join('')}
         <span class="be-hl-col rainbow" title="自定义颜色">
           +
@@ -8573,15 +8756,15 @@ $(() => {
                 </div>
                 <div class="be-src-field">
                   <label>默认打码形式</label>
-                  <div class="be-radio-group" id="be-src-mask-style">
-                    <button type="button" class="be-radio-opt" data-v="block">涂黑</button>
-                    <button type="button" class="be-radio-opt" data-v="symbol">符号</button>
-                    <button type="button" class="be-radio-opt" data-v="custom">自定义</button>
-                  </div>
+                  <div class="be-radio-group be-radio-wrap" id="be-src-mask-style"></div>
                 </div>
                 <div class="be-src-field" id="be-src-mask-char-field">
                   <label>自定义符号</label>
                   <input type="text" id="be-src-mask-char" placeholder="例如 ✕ ※ ＊ ▩">
+                </div>
+                <div class="be-src-field" id="be-src-mask-text-field">
+                  <label>替换为的文字</label>
+                  <input type="text" id="be-src-mask-text" placeholder="留空时：用户名替换为 user，角色名替换为 char">
                 </div>
               </div>
             </div>
@@ -8677,6 +8860,7 @@ $(() => {
     // 打码字段回显
     mask.querySelector('#be-src-mask').checked = !!settings.maskOn;
     mask.querySelector('#be-src-mask-char').value = settings.maskCustomChar || '';
+    { const ti = mask.querySelector('#be-src-mask-text'); if (ti) ti.value = settings.maskCustomText || ''; }
     mask.querySelector('#be-src-mask-extra').value = settings.maskExtra || '';
     mask.querySelector('#be-src-mask-chips')._beRender?.();
     mask.querySelector('#be-src-mask-source').checked = !!settings.maskSource;
@@ -8703,11 +8887,13 @@ $(() => {
     };
     // 打码形式高亮 + 仅「自定义」时显示符号输入框
     const syncMaskStyle = () => {
-      const st = settings.maskStyle || 'block';
-      mask.querySelectorAll('#be-src-mask-style .be-radio-opt')
-        .forEach(b => b.classList.toggle('active', b.getAttribute('data-v') === st));
+      const st = maskStyleValid(settings.maskStyle) ? settings.maskStyle : 'block';
+      const grp = mask.querySelector('#be-src-mask-style');
+      if (grp) grp.innerHTML = maskStyleOptions().map(([v, n]) => `<button type="button" class="be-radio-opt ${v === st ? 'active' : ''}" data-v="${escapeHtml(v)}">${escapeHtml(n)}</button>`).join('');
       const cf = mask.querySelector('#be-src-mask-char-field');
       if (cf) cf.style.display = (st === 'custom') ? '' : 'none';
+      const tf = mask.querySelector('#be-src-mask-text-field');
+      if (tf) tf.style.display = (st === 'text') ? '' : 'none';
     };
     // 同步折叠区初始展开状态
     mask.querySelector('#be-src-avatar-wrap').classList.toggle('open', (settings.avatarType || 'user') === 'custom');
@@ -8812,6 +8998,7 @@ $(() => {
       settings.maskUser = mask.querySelector('#be-src-mask-obj-user').checked;
       settings.maskChar = mask.querySelector('#be-src-mask-obj-char').checked;
       settings.maskCustomChar = mask.querySelector('#be-src-mask-char').value;
+      { const ti = mask.querySelector('#be-src-mask-text'); if (ti) settings.maskCustomText = ti.value; }
       settings.maskExtra = mask.querySelector('#be-src-mask-extra').value;
       settings.maskSource = mask.querySelector('#be-src-mask-source').checked;
       settings.keepDelLine = mask.querySelector('#be-src-keepdel').checked;
@@ -9105,9 +9292,101 @@ $(() => {
     sheet.querySelector('#be-ts-confirm').addEventListener('click', closeSheet);
   }
 
+  // 笔记显示：划线通常从段首缩进之后开始，首段没有缩进而下一段有；显示时给首段补上同样的缩进（不改数据）
+  function indentFirst(text) {
+    const s = String(text || '');
+    const lines = s.split(/\r?\n/);
+    const WS = /^[ \t\u00a0\u3000]+(?=\S)/;
+    const first = lines.findIndex(x => x.trim());
+    if (first < 0 || /^[ \t\u00a0\u3000]/.test(lines[first])) return s;
+    const next = lines.findIndex((x, i) => i > first && x.trim());
+    const m = next > 0 ? WS.exec(lines[next]) : null;
+    if (!m) return s;
+    lines[first] = m[0] + lines[first];
+    return lines.join('\n');
+  }
   // 笔记全文显示：段落之间留出间距
   function paraHtml(text) {
-    return String(text || '').split(/\r?\n+/).map(x => escapeHtml(x)).join('<span class="be-para-gap"></span>');
+    return indentFirst(text).split(/\r?\n+/).map(x => escapeHtml(x)).join('<span class="be-para-gap"></span>');
+  }
+  // 笔记列表：超过 3 行的条目显示「展开」按钮，在列表内展开 / 收起
+  const _noteOpen = new Set();
+  function markNoteFoldable(list, again) {
+    const run = () => {
+      let pending = false;
+      list.querySelectorAll('.be-note-quote:not([data-fm])').forEach(q => {
+        const t = q.firstElementChild, btn = q.nextElementSibling;
+        if (!t || !btn || !btn.classList.contains('be-note-fold')) { q.setAttribute('data-fm', '1'); return; }
+        if (!t.clientHeight) { pending = true; return; }       // 面板还没显示出来，量不到高度，稍后再量
+        q.setAttribute('data-fm', '1');
+        if (q.classList.contains('open') || t.scrollHeight > t.clientHeight + 1) btn.hidden = false;
+      });
+      if (pending && !again && list.isConnected) setTimeout(() => markNoteFoldable(list, true), 400);
+    };
+    try { (mainWin.requestAnimationFrame || setTimeout)(run); } catch (e) { run(); }
+  }
+  // 弹簧位移：dur 为感知时长（秒），bounce 为回弹量，阻尼比 = 1 - bounce
+  function springAt(t, dur, bounce) {
+    const w = 2 * Math.PI / dur, z = Math.min(1, 1 - bounce);
+    if (z >= 1) return 1 - Math.exp(-w * t) * (1 + w * t);
+    const wd = w * Math.sqrt(1 - z * z);
+    return 1 - Math.exp(-z * w * t) * (Math.cos(wd * t) + (z * w / wd) * Math.sin(wd * t));
+  }
+  function toggleNoteFold(btn) {
+    const q = btn.previousElementSibling;
+    const inner = q && q.firstElementChild;
+    if (!q || !inner || q._beFolding) return;
+    const id = btn.getAttribute('data-fold');
+    const opening = !q.classList.contains('open');
+    let reduce = false;
+    try { reduce = mainWin.matchMedia('(prefers-reduced-motion: reduce)').matches; } catch (e) {}
+    // 两个状态的高度：折叠（3 行）和展开（全文）
+    let hC, hF;
+    if (opening) { hC = q.offsetHeight; q.classList.add('open'); hF = q.offsetHeight; }
+    else { hF = q.offsetHeight; q.classList.remove('open'); hC = q.offsetHeight; q.classList.add('open'); }
+    if (opening) _noteOpen.add(id); else _noteOpen.delete(id);
+    btn.textContent = opening ? '收起' : '展开';
+    const finish = () => {
+      q._beFolding = false;
+      if (!opening) q.classList.remove('open');
+      q.style.height = ''; q.style.overflow = ''; q.style.position = '';
+      inner.style.clipPath = ''; inner.style.webkitClipPath = '';
+      if (ghost) ghost.remove();
+    };
+    let ghost = null;
+    if (!(hF > hC + 1)) { finish(); return; }
+    q._beFolding = true;
+    // 前 3 行保持不动；3 行以下的内容用一份副本单独做透明度过渡
+    const clipTop = `inset(0 0 ${hF - hC}px 0)`, clipRest = `inset(${hC}px 0 0 0)`;
+    q.style.position = 'relative'; q.style.overflow = 'hidden';
+    ghost = inner.cloneNode(true);
+    ghost.setAttribute('aria-hidden', 'true');
+    ghost.style.cssText = `position:absolute;left:${inner.offsetLeft}px;top:${inner.offsetTop}px;width:${inner.offsetWidth}px;margin:0;pointer-events:none;clip-path:${clipRest};-webkit-clip-path:${clipRest};opacity:${opening ? 0 : 1};`;
+    inner.style.clipPath = clipTop; inner.style.webkitClipPath = clipTop;
+    q.appendChild(ghost);
+    const fade = reduce ? { duration: 200, easing: 'ease-out', fill: 'both' }
+      : (opening ? { duration: 300, delay: 80, easing: 'ease-out', fill: 'both' } : { duration: 150, easing: 'ease-out', fill: 'both' });
+    try { ghost.animate([{ opacity: opening ? 0 : 1 }, { opacity: opening ? 1 : 0 }], fade); } catch (e) { ghost.style.opacity = opening ? 1 : 0; }
+    if (reduce) {
+      q.style.height = hF + 'px';
+      setTimeout(finish, 210);
+      return;
+    }
+    const from = opening ? hC : hF, to = opening ? hF : hC, bounce = opening ? 0.15 : 0;
+    q.style.height = from + 'px';
+    const raf = mainWin.requestAnimationFrame ? mainWin.requestAnimationFrame.bind(mainWin) : (f => setTimeout(() => f(Date.now()), 16));
+    let t0 = 0;
+    const tick = (now) => {
+      if (!q.isConnected) { q._beFolding = false; return; }
+      if (!t0) t0 = now;
+      const t = (now - t0) / 1000;
+      const p = springAt(t, 0.5, bounce);
+      // 感知时长 0.5 秒；余下的衰减尾部到位移小于半个像素时结束
+      if (t > 0.5 && Math.abs(1 - p) * Math.abs(to - from) < 0.5 || t > 1.2) { finish(); return; }
+      q.style.height = (from + (to - from) * p) + 'px';
+      raf(tick);
+    };
+    raf(tick);
   }
   function openExcerptModal(text, opts = {}) {
     currentThoughtText = opts.thoughtText || '';
@@ -9859,7 +10138,7 @@ $(() => {
     // 头像图片跨域没带 CORS 头，画布被污染后 toBlob/toDataURL 会抛这类错误，给个能自查的提示，
     // 而不是一句笼统的"保存失败"——极少数用户反馈过导出失败但复现不了，多半是这类环境问题。
     if (/tainted|SecurityError|cross-origin|insecure/i.test(raw)) {
-      return `${raw}（可能是头像图片跨域导致，可尝试换一张头像或改用"用户/角色头像"再试）`;
+      return `${raw}（卡片中有图片受浏览器跨域限制，无法导出。可更换头像或模板中的图片后重试）`;
     }
     return raw;
   }
@@ -10318,6 +10597,7 @@ $(() => {
       await processAvatarInClone(cardClone, idoc, dpr);
       exportStep('处理排版图片', run);
       await processLayImagesInClone(cardClone, dpr);
+      if (_exportNoTaint) { try { await stripTaintingImages(cardClone, idoc); } catch (e) {} }
       exportStep('排版', run);
       // 宽度变化会改变高度，重排后按内容真实高度调整 iframe（h2c 按元素尺寸截，留足空间即可）
       // 设备卡顿/长文本下 16ms 不一定够一次真实重排，适当加长
@@ -10376,6 +10656,101 @@ $(() => {
   // 遇到后省略这类图片自动重新生成一次：_exportNoTaint 让截图库不画它们，_exportRetry 带上第一次已选好的清晰度 / 分张方式。
   let _exportNoTaint = false;
   let _exportRetry = null;
+  // 重试时逐张试画：把图片画到一块 1×1 的画布上再读取，读取被浏览器拒绝的就是导致无法导出的图片，从副本里去掉。
+  // 覆盖 <img>、内嵌 <svg>（个别浏览器对带 foreignObject 的 SVG 同样拒绝）、背景图、::before / ::after 的背景图。
+  async function stripTaintingImages(root, doc) {
+    const win = doc.defaultView || mainWin;
+    const cache = new Map();
+    const probe = (url) => {
+      if (cache.has(url)) return cache.get(url);
+      const p = new Promise(res => {
+        let done = false;
+        const fin = v => { if (!done) { done = true; res(v); } };
+        try {
+          const im = new win.Image();
+          if (!/^(data|blob):/i.test(url)) im.crossOrigin = 'anonymous';
+          im.onload = () => {
+            try {
+              const c = doc.createElement('canvas'); c.width = c.height = 1;
+              const x = c.getContext('2d'); x.drawImage(im, 0, 0, 1, 1); x.getImageData(0, 0, 1, 1);
+              fin(true);
+            } catch (e) { fin(false); }
+          };
+          im.onerror = () => fin(false);
+          setTimeout(() => fin(true), 3000);
+          im.src = url;
+        } catch (e) { fin(true); }
+      });
+      cache.set(url, p);
+      return p;
+    };
+    const URL_RE = /url\(\s*(?:"([^"]*)"|'([^']*)'|([^)]*))\s*\)/g;
+    const BLANK = 'data:image/gif;base64,R0lGODlhAQABAAAAACH5BAEKAAEALAAAAAABAAEAAAICTAEAOw==';
+    const jobs = [];
+    let seq = 0, pseudoCss = '';
+    const cleanBg = async (val) => {
+      const urls = []; let m; URL_RE.lastIndex = 0;
+      while ((m = URL_RE.exec(val))) urls.push([m[0], m[1] || m[2] || m[3] || '']);
+      if (!urls.length) return null;
+      let out = val, changed = false;
+      for (const [whole, u] of urls) {
+        if (!u || await probe(u)) continue;
+        out = out.split(whole).join('none'); changed = true;
+      }
+      return changed ? out : null;
+    };
+    const els = [root, ...root.querySelectorAll('*')];
+    for (const el of els) {
+      const tag = (el.tagName || '').toLowerCase();
+      if (tag === 'img') {
+        const src = el.currentSrc || el.src;
+        if (src) jobs.push(probe(src).then(ok => {
+          if (ok) return;
+          const r = el.getBoundingClientRect();
+          el.style.width = r.width + 'px'; el.style.height = r.height + 'px';
+          el.removeAttribute('srcset'); el.src = BLANK;
+        }));
+        continue;
+      }
+      if (tag === 'svg') {
+        try {
+          const xml = new win.XMLSerializer().serializeToString(el);
+          jobs.push(probe('data:image/svg+xml;charset=utf-8,' + encodeURIComponent(xml)).then(ok => { if (!ok) el.style.visibility = 'hidden'; }));
+        } catch (e) {}
+        continue;
+      }
+      let cs = null;
+      try { cs = win.getComputedStyle(el); } catch (e) {}
+      if (cs) {
+        for (const prop of ['background-image', 'list-style-image', 'border-image-source']) {
+          const v = cs.getPropertyValue(prop);
+          if (v && v.indexOf('url(') >= 0) jobs.push(cleanBg(v).then(nv => { if (nv != null) el.style.setProperty(prop, nv, 'important'); }));
+        }
+      }
+      for (const ps of ['::before', '::after']) {
+        let pcs = null;
+        try { pcs = win.getComputedStyle(el, ps); } catch (e) {}
+        if (!pcs || pcs.content === 'none') continue;
+        const bg = pcs.getPropertyValue('background-image'), ct = pcs.content || '';
+        if ((bg && bg.indexOf('url(') >= 0) || ct.indexOf('url(') >= 0) {
+          jobs.push((async () => {
+            const nb = bg && bg.indexOf('url(') >= 0 ? await cleanBg(bg) : null;
+            const nc = ct.indexOf('url(') >= 0 ? await cleanBg(ct) : null;
+            if (nb == null && nc == null) return;
+            let key = el.getAttribute('data-be-nt');
+            if (!key) { key = 'n' + (++seq); el.setAttribute('data-be-nt', key); }
+            pseudoCss += `[data-be-nt="${key}"]${ps}{${nb != null ? `background-image:${nb} !important;` : ''}${nc != null ? `content:"" !important;` : ''}}`;
+          })());
+        }
+      }
+    }
+    await Promise.all(jobs);
+    if (pseudoCss) {
+      const st = doc.createElement('style');
+      st.textContent = pseudoCss;
+      root.appendChild(st);
+    }
+  }
   const TAINT_RE = /tainted|SecurityError|cross-origin|insecure/i;
   async function saveAsImage() {
     const card = mainDoc.getElementById('be-card');
@@ -10493,6 +10868,7 @@ $(() => {
           try {
             await processAvatarInClone(clone, mainDoc, dpr);
             await processLayImagesInClone(clone, dpr);
+            if (_exportNoTaint) { try { await stripTaintingImages(clone, mainDoc); } catch (e) {} }
             await new Promise(r => setTimeout(r, 16));
             canvas = await withTimeout(h2c(clone, {
               backgroundColor: tplBg,
@@ -12484,15 +12860,25 @@ $(() => {
           </div>
           <div class="be-row">
             <label style="flex:1;">打码形式</label>
-            <div class="be-radio-group" id="be-mask-style-group">
-              <button type="button" class="be-radio-opt ${(settings.maskStyle||'block')==='block'?'active':''}" data-v="block">涂黑</button>
-              <button type="button" class="be-radio-opt ${settings.maskStyle==='symbol'?'active':''}" data-v="symbol">符号</button>
-              <button type="button" class="be-radio-opt ${settings.maskStyle==='custom'?'active':''}" data-v="custom">自定义</button>
+          </div>
+          <div class="be-row">
+            <div class="be-radio-group be-radio-wrap" id="be-mask-style-group" style="width:100%;">
+              ${maskStyleOptions().map(([v, n]) => `<button type="button" class="be-radio-opt ${(maskStyleValid(settings.maskStyle) ? settings.maskStyle : 'block') === v ? 'active' : ''}" data-v="${escapeHtml(v)}">${escapeHtml(n)}</button>`).join('')}
             </div>
           </div>
           <div class="be-row be-row-stack" id="be-mask-char-row" ${settings.maskStyle === 'custom' ? '' : 'hidden'}>
             ${textInput('be-mask-char-in', settings.maskCustomChar, '例如 ✕ ※ ＊ ▩')}
           </div>
+          <div class="be-row be-row-stack" id="be-mask-text-row" ${settings.maskStyle === 'text' ? '' : 'hidden'}>
+            ${textInput('be-mask-text-in', settings.maskCustomText, '替换为的文字。留空时：用户名替换为 user，角色名替换为 char')}
+            ${hint('「文字」形式把整个词替换为指定文字。点击上方的词可为每个词单独填写替换内容。')}
+          </div>
+          <div class="be-subh">自定义打码样式</div>
+          <div class="be-snip-list" id="be-mkc-list">
+            ${maskCssList().map(s => `<div class="be-snip-row" data-id="${escapeHtml(s.id)}"><span class="be-snip-sample">${[...String(s.char || '')].length ? `<span class="be-mask be-mask-css be-mkc-${s.id}">${escapeHtml([...s.char].length === 1 ? s.char.repeat(2) : s.char)}</span>` : `<span class="be-mask be-mask-css be-mask-cssbox be-mkc-${s.id}" style="width:2em"></span>`}</span><span class="be-snip-name">${escapeHtml(s.name || '未命名')}</span><button class="be-btn" data-snip-edit="${escapeHtml(s.id)}" style="padding:3px 10px;font-size:12px;">编辑</button></div>`).join('')}
+          </div>
+          <div class="be-row"><button class="be-btn" id="be-mkc-add">新建样式</button></div>
+          ${hint('以字符和 CSS 声明定义一种打码外观。保存后出现在上方的打码形式中。')}
         </div>
       </div>
       ` : ''}
@@ -12519,6 +12905,7 @@ $(() => {
             <button class="be-radio-opt ${settings.highlightStyle==='underline'?'active':''}" data-v="underline">下划线</button>
             <button class="be-radio-opt ${settings.highlightStyle==='wavy'?'active':''}" data-v="wavy">波浪线</button>
             <button class="be-radio-opt ${settings.highlightStyle==='marker'?'active':''}" data-v="marker">荧光笔</button>
+            ${hlCustomList().map(s => `<button class="be-radio-opt ${settings.highlightStyle===('custom-'+s.id)?'active':''}" data-v="custom-${s.id}">${escapeHtml(s.name || '自定义样式')}</button>`).join('')}
           </div>
         </div>
         <div class="be-row">
@@ -12543,6 +12930,16 @@ $(() => {
           <label style="flex:1;">划线穿过特殊格式时剥离原样式</label>
           ${toggleHtml('be-strip', !!settings.stripStyle)}
         </div>
+        ${hint('划线工具条的颜色列表另有两项：「自适应」跟随主题色；「透明」保留划线记录、不显示线条。')}
+      </div>
+
+      <div class="be-sec">
+        <h4>自定义划线样式</h4>
+        <div class="be-snip-list" id="be-hlc-list">
+          ${hlCustomList().map(s => `<div class="be-snip-row" data-id="${escapeHtml(s.id)}"><span class="be-snip-sample"><span class="be-hl-sample sample-custom-${s.id}">文字</span></span><span class="be-snip-name">${escapeHtml(s.name || '未命名')}</span><button class="be-btn" data-snip-edit="${escapeHtml(s.id)}" style="padding:3px 10px;font-size:12px;">编辑</button></div>`).join('')}
+        </div>
+        <div class="be-row"><button class="be-btn" id="be-hlc-add">新建样式</button></div>
+        ${hint('以 CSS 声明定义一种划线外观。保存后出现在划线工具条的样式列表和上方的默认样式中。')}
       </div>
 
       <div class="be-sec">
@@ -12605,10 +13002,14 @@ $(() => {
       <div class="be-sec">
         <h4>插件界面</h4>
         <div class="be-row">
+          <label style="flex:1;">主题色跟随美化</label>
+          ${toggleHtml('be-theme-follow', settings.themeFollow !== false)}
+        </div>
+        <div class="be-row" id="be-theme-color-row" ${settings.themeFollow !== false ? 'hidden' : ''}>
           <label style="flex:1;">主题色</label>
           <input type="color" id="be-theme-color" value="${escapeHtml(settings.themeColor || '#95b6d6')}">
         </div>
-        ${hint('插件界面的强调色，不影响卡片配色。')}
+        ${hint('主题色为插件界面的强调色，不影响卡片配色。开启跟随时取酒馆当前美化的引用文字颜色，更换美化后自动更新；关闭后使用自选的主题色。')}
         <div class="be-row" style="margin-top:8px;">
           <label style="flex:1;">打开书摘笔记时先显示</label>
         </div>
@@ -12857,6 +13258,15 @@ $(() => {
         renderSettings();
       });
     });
+    body.querySelector('#be-hlc-add')?.addEventListener('click', async () => { if (await editStyleSnippet('hl')) renderSettings(); });
+    body.querySelectorAll('#be-hlc-list [data-snip-edit]').forEach(b => b.addEventListener('click', async () => { if (await editStyleSnippet('hl', b.getAttribute('data-snip-edit'))) renderSettings(); }));
+    body.querySelector('#be-mkc-add')?.addEventListener('click', async () => { if (await editStyleSnippet('mask')) { renderSettings(); refreshCard(); } });
+    body.querySelectorAll('#be-mkc-list [data-snip-edit]').forEach(b => b.addEventListener('click', async () => { if (await editStyleSnippet('mask', b.getAttribute('data-snip-edit'))) { renderSettings(); refreshCard(); } }));
+    body.querySelector('#be-mask-text-in')?.addEventListener('input', e => {
+      settings.maskCustomText = e.target.value;
+      saveSettings(settings);
+      refreshCard();
+    });
     body.querySelectorAll('#be-hl-group .be-radio-opt').forEach(btn => {
       btn.addEventListener('click', () => {
         settings.highlightStyle = btn.getAttribute('data-v');
@@ -12896,6 +13306,14 @@ $(() => {
     body.querySelector('#be-jump-confirm')?.addEventListener('change', e => {
       settings.jumpNoConfirm = !e.target.checked;
       saveSettings(settings);
+    });
+    body.querySelector('#be-theme-follow')?.addEventListener('change', e => {
+      settings.themeFollow = e.target.checked;
+      saveSettings(settings);
+      const row = body.querySelector('#be-theme-color-row');
+      if (row) row.hidden = settings.themeFollow;
+      if (settings.themeFollow) { try { watchTavernThemeChanges(); themeAccent._v = null; refreshTavernAccent(); } catch (e2) {} }
+      refreshStyle();
     });
     body.querySelector('#be-theme-color')?.addEventListener('input', e => {
       settings.themeColor = e.target.value;
@@ -13163,6 +13581,7 @@ $(() => {
         saveSettings(settings);
         body.querySelectorAll('#be-mask-style-group .be-radio-opt').forEach(b => b.classList.toggle('active', b === btn));
         body.querySelector('#be-mask-char-row').hidden = settings.maskStyle !== 'custom';
+        const tr = body.querySelector('#be-mask-text-row'); if (tr) tr.hidden = settings.maskStyle !== 'text';
         refreshCard();
       });
     });
@@ -13501,7 +13920,8 @@ $(() => {
               <div class="be-note-body">
                 ${it.merged ? `<div class="be-note-merged-tag">合并 · ${it.mergedCount || ''} 段</div>` : ''}
                 ${ths.length ? `<div class="be-note-thought-text">${escapeHtml(ths[0].text)}</div>` : ''}
-                <div class="be-note-quote ${ths.length ? '' : 'plain'}">${escapeHtml(it.text)}</div>
+                <div class="be-note-quote ${ths.length ? '' : 'plain'} ${_noteOpen.has(it.id) ? 'open' : ''}"><div class="be-note-qt">${escapeHtml(indentFirst(it.text))}</div></div>
+                <button class="be-note-fold" type="button" data-fold="${it.id}" hidden>${_noteOpen.has(it.id) ? '收起' : '展开'}</button>
                 ${ths.length > 1 ? `<div class="be-note-more">+${ths.length - 1} 条想法</div>` : ''}
                 <div class="be-note-foot">
                   <span class="be-note-time">${formatDateTime(it.ts)}${noteLocationText(it, false) ? ' · ' + escapeHtml(noteLocationText(it, false)) : ''}</span>
@@ -13522,10 +13942,12 @@ $(() => {
     });
     const FIRST = 30, STEP = 60;
     list.innerHTML = units.slice(0, FIRST).join('');
+    markNoteFoldable(list);
     let done = FIRST;
     const more = () => {
       if (list._beFillTok !== tok || !list.isConnected || done >= units.length) return;
       list.insertAdjacentHTML('beforeend', units.slice(done, done + STEP).join(''));
+      markNoteFoldable(list);
       done += STEP;
       if (done < units.length) setTimeout(more, 30);
     };
@@ -13535,6 +13957,12 @@ $(() => {
       list._beBound = true;
       list.addEventListener('click', e => {
         const items = ((loadNotes()[currentCharKey] || {}).items || []);
+        const fb = e.target.closest('.be-note-fold');
+        if (fb) {
+          e.stopPropagation();
+          toggleNoteFold(fb);
+          return;
+        }
         const jb = e.target.closest('.be-note-jump');
         if (jb) {
           e.stopPropagation();
@@ -17093,6 +17521,77 @@ $(() => {
       setTimeout(() => { try { inp.focus(); inp.select(); } catch (e) {} }, 30);
     });
   }
+  // 多字段表单：fields [{key, label, type: 'text' | 'area', value, placeholder, hint, max}]；返回 {ok, del, values}
+  function beForm({ title = '', fields = [], okText = '保存', delText = '' } = {}) {
+    return new Promise(resolve => {
+      mainDoc.getElementById('be-confirm-mask')?.remove();
+      const mask = stampGen(mainDoc.createElement('div'));
+      mask.id = 'be-confirm-mask';
+      mask.className = 'be-import-tpl-mask open';
+      mask.innerHTML = `
+        <div class="be-import-tpl-box be-confirm-box be-imp-box">
+          ${title ? `<div class="be-src-title">${escapeHtml(title)}</div>` : ''}
+          ${fields.map(f => `<label class="be-form-field"><span>${escapeHtml(f.label || '')}</span>${f.type === 'area'
+            ? `<textarea class="be-text-in" data-k="${escapeHtml(f.key)}" spellcheck="false" placeholder="${escapeHtml(f.placeholder || '')}">${escapeHtml(f.value || '')}</textarea>`
+            : `<input type="text" class="be-text-in" data-k="${escapeHtml(f.key)}" maxlength="${f.max || 40}" value="${escapeHtml(f.value || '')}" placeholder="${escapeHtml(f.placeholder || '')}">`}${f.hint ? `<div class="be-form-hint">${escapeHtml(f.hint)}</div>` : ''}</label>`).join('')}
+          <div class="be-src-actions" style="margin-top:14px;">
+            ${delText ? `<button class="be-btn danger" data-ok="del" style="margin-right:auto;">${escapeHtml(delText)}</button>` : ''}
+            <button class="be-btn" data-ok="0">取消</button>
+            <button class="be-btn primary" data-ok="1">${escapeHtml(okText)}</button>
+          </div>
+        </div>`;
+      mainDoc.body.appendChild(mask);
+      detectAndApplyTheme();
+      const done = (r) => {
+        const values = {};
+        mask.querySelectorAll('[data-k]').forEach(el => { values[el.getAttribute('data-k')] = el.value; });
+        mask.remove();
+        resolve({ ok: r === '1', del: r === 'del', values });
+      };
+      mask.addEventListener('click', e => {
+        const b = e.target.closest('[data-ok]');
+        if (b) done(b.getAttribute('data-ok'));
+      });
+      mask.addEventListener('keydown', e => { if (e.key === 'Escape') done('0'); });
+      setTimeout(() => { try { mask.querySelector('[data-k]').focus(); } catch (e) {} }, 30);
+    });
+  }
+  // 新建 / 编辑一条自定义样式。kind：'hl' 划线样式，'mask' 打码样式。返回是否有改动
+  async function editStyleSnippet(kind, id) {
+    const isHl = kind === 'hl';
+    const key = isHl ? 'hlCustomStyles' : 'maskCssStyles';
+    if (!Array.isArray(settings[key])) settings[key] = [];
+    const list = settings[key];
+    const cur = id ? list.find(s => s && s.id === id) : null;
+    const fields = [{ key: 'name', label: '名称', value: cur ? cur.name : '', placeholder: isHl ? '例如：点线' : '例如：方框', max: 20 }];
+    if (!isHl) fields.push({ key: 'char', label: '字符（可留空）', value: cur ? cur.char : '', placeholder: '例如 □', max: 8,
+      hint: '填 1 个字符时按被打码词的字数重复；填多个字符时原样显示；留空时显示为与原词等宽的空盒，外观由下方 CSS 决定。' });
+    fields.push({ key: 'css', label: 'CSS 声明', type: 'area', value: cur ? cur.css : '',
+      placeholder: isHl ? 'border-bottom: 2px dotted var(--be-line);' : 'color: transparent;\nborder: 1px solid currentColor;\nborder-radius: 2px;',
+      hint: isHl ? '只填声明，不写选择器和花括号。var(--be-line) 为该条划线所选的颜色。导出图片中的显示可能与聊天中不完全一致。'
+                 : '只填声明，不写选择器和花括号。作用于卡片中的打码块。导出图片中的显示可能与预览不完全一致。' });
+    const r = await beForm({ title: (cur ? '编辑' : '新建') + (isHl ? '划线样式' : '打码样式'), fields, delText: cur ? '删除' : '' });
+    if (r.del && cur) {
+      if (!(await beConfirm({ text: `删除样式「${cur.name || '未命名'}」？${isHl ? '使用该样式的划线将显示为下划线。' : '使用该样式的打码词将改用默认打码形式。'}`, okText: '删除' })).ok) return false;
+      settings[key] = list.filter(s => s !== cur);
+      if (isHl) {
+        if (settings.highlightStyle === 'custom-' + cur.id) settings.highlightStyle = 'underline';
+        if (settings.lastStyle === 'custom-' + cur.id) settings.lastStyle = '';
+      } else if (settings.maskStyle === 'css-' + cur.id) settings.maskStyle = 'block';
+    } else if (r.ok) {
+      const name = String(r.values.name || '').trim();
+      if (!name) { toast('请输入样式名称', 'info'); return false; }
+      const item = { id: cur ? cur.id : 's' + Date.now().toString(36), name, css: cssDecls(r.values.css) };
+      if (!isHl) item.char = String(r.values.char || '').trim();
+      if (cur) Object.assign(cur, item); else list.push(item);
+    } else return false;
+    saveSettings(settings);
+    injectCustomTemplateStyles();
+    if (isHl && r.del && cur) {
+      try { queryAllHighlightSpans(`.be-highlight.style-custom-${cur.id}`).forEach(sp => { sp.classList.remove('style-custom-' + cur.id); sp.classList.add('style-underline'); }); } catch (e) {}
+    }
+    return true;
+  }
   // 贴着按钮弹出的小菜单：items [{v, label, on?, sep?}]，返回选中的 v，点外面返回 null
   function beMenu(anchor, items) {
     return new Promise(resolve => {
@@ -17728,6 +18227,8 @@ $(() => {
 
   // ---------- 启动 ----------
   injectStyle();
+  // 主题色跟随美化：页面稳定后采样一次，并监听酒馆换主题 / 改美化
+  if (settings.themeFollow !== false) setTimeout(() => { try { watchTavernThemeChanges(); refreshTavernAccent(); } catch (e) {} }, 1500);
   installPublicApi();
   try { loadReaderStore(); } catch (e) { console.warn('[书摘] 承接器恢复失败', e); }
   migrateImagesToIdb();
