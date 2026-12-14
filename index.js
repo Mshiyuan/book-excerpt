@@ -7540,18 +7540,8 @@ $(() => {
     mask.classList.add('open');
   }
 
-  let _clampAt = 0;
-  mainDoc.addEventListener('selectionchange', () => {
-    // 选区的一端被浏览器挪走时尽快收回，不等下面的延迟检查（连续拖动时延迟检查一直被推后）；最多每 50ms 处理一次
-    try {
-      const now = Date.now();
-      if (!settings.highlightDisabled && now - _clampAt > 50) {
-        const sel = mainWin.getSelection();
-        if (sel && sel.rangeCount && !sel.isCollapsed) { _clampAt = now; clampSelectionToChat(sel, sel.getRangeAt(0)); }
-      }
-    } catch (e) {}
-    scheduleCheck(120);
-  });
+  // 选区一端被浏览器挪走的收回放在延迟检查里做（checkSelection）：拖动过程中立即改选区会让手机上的选区手柄消失
+  mainDoc.addEventListener('selectionchange', () => scheduleCheck(120));
   mainDoc.addEventListener('mouseup', () => scheduleCheck(30));
   mainDoc.addEventListener('touchend', () => scheduleCheck(120));
   // 滚动时让浮动条跟着选区走。每帧最多处理一次，且只重新定位
