@@ -50,6 +50,8 @@ $(() => {
     markerColor: '#ffdc6e',
     themeFollow: true,             // 主题色跟随酒馆美化（取美化的引用文字颜色）；关闭后用 themeColor
     hlCustomStyles: [],            // 自定义划线样式：[{id, name, css}]，css 为声明列表
+    hlStyleOrder: [],              // 划线样式的显示顺序（样式名数组）；空 = 内置在前、自定义按创建顺序
+    hlStyleHidden: [],             // 在划线工具条中隐藏的样式名
     maskCustomText: '',            // 打码形式「文字」的默认替换内容（空：用户名→user，角色名→char）
     maskCssStyles: [],             // 自定义打码样式：[{id, name, char, css}]
     themeColor: '#95b6d6',         // 插件自身UI主题色（--be-accent），跟 underlineColor 解耦，默认值保持一致避免老用户升级视觉跳变
@@ -1552,6 +1554,24 @@ $(() => {
   function maskStyleOptions() {
     return [['block', '涂黑'], ['symbol', '符号'], ['custom', '自定义符号'], ['text', '文字']].concat(maskCssList().map(s => ['css-' + s.id, s.name || '自定义样式']));
   }
+  // 打码形式的效果示意（列表每行左侧）
+  function maskSampleHtml(style) {
+    if (style === 'block') return '<span class="be-ios-blk"></span>';
+    if (style === 'symbol') return '●●●';
+    if (style === 'custom') return escapeHtml((([...String(settings.maskCustomChar || '').trim()][0]) || '●').repeat(3));
+    if (style === 'text') return `<span class="be-ios-tx">${escapeHtml(String(settings.maskCustomText || '').trim() || 'user')}</span>`;
+    const d = maskCssList().find(s => 'css-' + s.id === style);
+    if (!d) return '';
+    const chars = [...String(d.char || '').trim()];
+    return `<span class="be-snip-sample">${chars.length
+      ? `<span class="be-mask be-mask-css be-mkc-${d.id}">${escapeHtml(chars.length === 1 ? chars[0].repeat(3) : chars.join(''))}</span>`
+      : `<span class="be-mask be-mask-css be-mask-cssbox be-mkc-${d.id}" style="width:2.4em"></span>`}</span>`;
+  }
+  // 打码形式的选择列表。attr：行上的属性名（data-v / data-ms）；withDefault：最前面加「默认」一行
+  function maskStyleRows(cur, attr, withDefault) {
+    const row = (v, name, sample) => `<div class="be-ios-item ${cur === v ? 'active' : ''}" role="button" tabindex="0" ${attr}="${escapeHtml(v)}"><span class="be-ios-sample">${sample}</span><span class="be-ios-name">${escapeHtml(name)}</span><i class="fa-solid fa-check be-ios-check"></i></div>`;
+    return (withDefault ? row('', '默认', '') : '') + maskStyleOptions().map(([v, n]) => row(v, n, maskSampleHtml(v))).join('');
+  }
   function maskGlyph(name) {
     const ov = maskWordOverride(name);
     let style = (ov && ov.style) || settings.maskStyle || 'block';
@@ -1593,12 +1613,10 @@ $(() => {
     if (openWord && targets.includes(openWord)) {
       const ov = maskWordOverride(openWord);
       const cur = ov ? ov.style : '';
-      const opt = (v, label) => `<button type="button" class="be-radio-opt ${cur === v ? 'active' : ''}" data-ms="${v}">${label}</button>`;
       menu = `<div class="be-mask-chip-menu" data-w="${escapeHtml(openWord)}">
-        <div class="be-radio-group be-radio-wrap">${opt('', '默认')}${maskStyleOptions().map(([v, n]) => opt(v, escapeHtml(n))).join('')}</div>
+        <div class="be-ios-list" style="flex:1 1 100%;margin:0;">${maskStyleRows(cur, 'data-ms', true)}${extra.has(openWord) ? `<div class="be-ios-item be-ios-danger be-mask-chip-del" role="button" tabindex="0">不再打码该词</div>` : ''}</div>
         ${cur === 'custom' ? `<input type="text" class="be-mask-chip-char" maxlength="2" placeholder="符号" value="${escapeHtml((ov && ov.char) || '')}">` : ''}
         ${cur === 'text' ? `<input type="text" class="be-mask-chip-char be-mask-chip-text" maxlength="40" placeholder="替换为" value="${escapeHtml((ov && ov.char) || '')}">` : ''}
-        ${extra.has(openWord) ? `<button type="button" class="be-mask-chip-del" title="不再打码这个词"><i class="fa-solid fa-trash-can"></i></button>` : ''}
       </div>`;
     }
     return `<div class="be-mask-chips">${chips}</div>${menu}`;
@@ -2528,6 +2546,33 @@ $(() => {
   }
   function hlCustomList() { return (Array.isArray(settings.hlCustomStyles) ? settings.hlCustomStyles : []).filter(s => s && s.id); }
   function maskCssList() { return (Array.isArray(settings.maskCssStyles) ? settings.maskCssStyles : []).filter(s => s && s.id); }
+  // 全部划线样式（内置 + 自定义），按 settings.hlStyleOrder 排序，带是否隐藏
+  const HL_BUILTIN = [['underline', '下划线'], ['wavy', '波浪线'], ['marker', '荧光笔']];
+  function hlStyleAll() {
+    const all = HL_BUILTIN.map(([key, name]) => ({ key, name, builtin: true }))
+      .concat(hlCustomList().map(s => ({ key: 'custom-' + s.id, name: s.name || '自定义样式', id: s.id })));
+    const order = Array.isArray(settings.hlStyleOrder) ? settings.hlStyleOrder : [];
+    const hidden = new Set(Array.isArray(settings.hlStyleHidden) ? settings.hlStyleHidden : []);
+    const rank = (k) => { const i = order.indexOf(k); return i < 0 ? 1e6 : i; };
+    return all.map((s, i) => ({ ...s, i, hidden: hidden.has(s.key) })).sort((a, b) => (rank(a.key) - rank(b.key)) || (a.i - b.i));
+  }
+  // 工具条里显示的样式：未隐藏的，加上当前正在用的那一种（即使它被隐藏）
+  function hlStyleShown(cur) { return hlStyleAll().filter(s => !s.hidden || s.key === cur); }
+  // 设置 → 划线 的样式列表。平时：点一行设为默认，自定义样式右侧有编辑；「排序与隐藏」时：上移、下移、显示 / 隐藏
+  let _hlManage = false;
+  function hlStyleRowsHtml() {
+    const all = hlStyleAll();
+    const def = hlStyleOf(settings.highlightStyle || 'underline');
+    return all.map((s, i) => {
+      const head = `<span class="be-ios-sample">${hlSampleHtml(s.key, '示例')}</span>`;
+      if (_hlManage) return `<div class="be-ios-item ${s.hidden ? 'dim' : ''}" data-k="${escapeHtml(s.key)}">${head}<span class="be-ios-name">${escapeHtml(s.name)}</span>
+        <button type="button" class="be-ios-act" data-hls="up" title="上移" ${i === 0 ? 'disabled' : ''}><i class="fa-solid fa-chevron-up"></i></button>
+        <button type="button" class="be-ios-act" data-hls="down" title="下移" ${i === all.length - 1 ? 'disabled' : ''}><i class="fa-solid fa-chevron-down"></i></button>
+        <button type="button" class="be-ios-act" data-hls="vis" title="${s.hidden ? '显示' : '隐藏'}"><i class="fa-solid ${s.hidden ? 'fa-eye-slash' : 'fa-eye'}"></i></button></div>`;
+      return `<div class="be-ios-item ${def === s.key ? 'active' : ''} ${s.hidden ? 'dim' : ''}" role="button" tabindex="0" data-k="${escapeHtml(s.key)}">${head}<span class="be-ios-name">${escapeHtml(s.name)}${s.hidden ? '<small>已隐藏</small>' : ''}</span><i class="fa-solid fa-check be-ios-check"></i>${s.builtin ? '' : `<button type="button" class="be-ios-act" data-hls="edit" title="编辑"><i class="fa-solid fa-pen"></i></button>`}</div>`;
+    }).join('');
+  }
+  function hlSampleHtml(key, txt) { return `<span class="be-hl-sample sample-${escapeHtml(key)}">${escapeHtml(txt || 'A')}</span>`; }
   // 划线样式名 → 实际使用的样式（自定义样式被删除后回退到下划线）
   function hlStyleOf(style) {
     const s = String(style || 'underline');
@@ -2747,11 +2792,14 @@ $(() => {
     .be-hl-row1 button:hover { color: var(--be-accent); }
     .be-hl-row1 button.danger { color: #ff9b9b; }
     .be-hl-row1 button.active { color: var(--be-accent); font-weight: 600; }
+    /* 划线工具条的第一行：缩小左右间距并均分宽度，宽度够时全部显示；不够时才可横向滑动 */
+    #be-hl-bar .be-hl-row1 button { flex: 1 0 auto; padding: 6px 6px; text-align: center; }
     .be-hl-row2 {
       display: flex; align-items: center; gap: 0;
       padding: 0 2px;
     }
     .be-hl-st {
+      flex: 0 0 auto;                        /* 不随行宽收缩，保持圆形 */
       width: 32px; height: 32px;
       border-radius: 50%;
       background: rgba(255,255,255,0.08);
@@ -2762,13 +2810,21 @@ $(() => {
       -webkit-tap-highlight-color: transparent;
     }
     .be-hl-st.active { border-color: var(--be-accent); }
+    /* 第二行分成样式区和颜色区，各自横向滑动；右侧还有内容时边缘渐隐 */
+    .be-hl-sts, .be-hl-cols { display: flex; align-items: center; min-width: 0; padding: 3px 0; }
+    .be-hl-sts { flex: 0 0 auto; max-width: 172px; }
+    .be-hl-cols { flex: 0 1 auto; }
+    .be-hl-sts.more, .be-hl-cols.more {
+      -webkit-mask-image: linear-gradient(to right, #000 calc(100% - 20px), transparent);
+      mask-image: linear-gradient(to right, #000 calc(100% - 20px), transparent);
+    }
     /* 样式示意 A/B：统一尺寸的盒子，线/底色都画在盒子内部或伪元素上，不改变盒子大小，保证几个字母等高对齐 */
     .be-hl-sample, .be-chl-ico {
       position: relative; display: inline-block; box-sizing: border-box;
       width: 16px; height: 18px; padding: 0;
       font-size: 14px; font-weight: 600; line-height: 18px; text-align: center;
     }
-    .be-hl-sample { color: var(--be-float-fg, #fff); }
+    .be-hl-sample { color: var(--be-float-fg, #fff); --be-line: currentColor; }
     .be-hl-sample.sample-underline::after, .be-chl-ico-u::after {
       content: ''; position: absolute; left: 2px; right: 2px; bottom: 0; height: 2px; background: currentColor;
     }
@@ -2786,13 +2842,13 @@ $(() => {
     }
     .be-hl-col.be-hl-col-clear {
       background: linear-gradient(to top right, transparent calc(50% - 1px), currentColor calc(50% - 1px), currentColor calc(50% + 1px), transparent calc(50% + 1px));
-      border: 1px dashed currentColor; color: var(--be-float-fg, #fff); opacity: 0.75;
+      border: 1.5px solid currentColor; color: var(--be-float-fg, #fff); opacity: 0.8;
     }
-    .be-hl-col.be-hl-col-clear.active { opacity: 1; border-style: solid; }
+    .be-hl-col.be-hl-col-clear.active { opacity: 1; }
     /* 自定义划线样式：未选颜色时 var(--be-line) 取主题色 */
     .be-highlight[class*="style-custom-"] { --be-line: var(--be-accent); }
     /* 透明：划线照常保存、可点开，不显示线条 */
-    .be-highlight.be-hl-clear:not(.thought-only) {
+    .be-highlight.be-hl-clear.be-hl-clear.be-hl-clear:not(.thought-only) {
       border-bottom-color: transparent !important; background-image: none !important;
       text-decoration-color: transparent !important; box-shadow: none !important; filter: none !important;
     }
@@ -2857,12 +2913,14 @@ $(() => {
       border-radius: 50%;
     }
     .be-hl-col.rainbow {
-      background: conic-gradient(red, orange, yellow, green, cyan, blue, magenta, red);
-      color: rgba(255,255,255,0.85);
+      background: transparent;
+      border: 1.5px solid currentColor;
+      color: var(--be-float-fg, #fff); opacity: 0.8;
       font-size: 14px; line-height: 1;
       display: flex; align-items: center; justify-content: center;
       overflow: hidden;
     }
+    .be-hl-col.rainbow.active { opacity: 1; border-color: transparent; color: #fff; text-shadow: 0 0 2px rgba(0,0,0,0.6); }
     .be-hl-col-input {
       position: absolute;
       inset: 0;
@@ -3079,7 +3137,7 @@ $(() => {
       white-space: pre-wrap; word-break: break-word;
       max-height: 28dvh; overflow-y: auto;
     }
-    #be-viewer .be-vw-quote::before { content: '“'; opacity: 0.5; }
+    #be-viewer .be-vw-quote::before { content: '“'; opacity: 0.5; display: inline-block; width: 0; overflow: visible; white-space: nowrap; }
     #be-viewer .be-vw-quote::after  { content: '”'; opacity: 0.5; }
     #be-viewer .be-vw-actions {
       display: flex; gap: 0;
@@ -3660,6 +3718,58 @@ $(() => {
     .be-form-field textarea.be-text-in { width: 100%; min-height: 110px; box-sizing: border-box; font-family: ui-monospace, Menlo, Consolas, monospace; font-size: 12px; line-height: 1.5; resize: vertical; }
     .be-form-field input.be-text-in { width: 100%; box-sizing: border-box; }
     .be-form-hint { font-size: 11px; opacity: 0.65; margin-top: 4px; line-height: 1.5; }
+    /* 多字段表单：输入框用插件自己的外观，不继承酒馆美化给输入框加的纹理、阴影、描边 */
+    .be-form { border-radius: 16px !important; }
+    .be-form .be-form-field { margin-top: 14px; }
+    .be-form .be-form-field > span { font-size: 12px; opacity: 0.6; margin: 0 0 6px 4px; }
+    .be-form .be-text-in {
+      background: var(--be-panel-row-bg, rgba(127,127,127,0.14)) !important; background-image: none !important;
+      border: 0 !important; border-radius: 10px !important; box-shadow: none !important; text-shadow: none !important;
+      padding: 11px 12px !important; margin: 0 !important; color: inherit !important; font-size: 15px; outline: none;
+      -webkit-appearance: none; appearance: none; filter: none !important;
+    }
+    .be-form textarea.be-text-in { font-size: 13px; min-height: 104px; }
+    .be-form .be-text-in:focus { box-shadow: 0 0 0 2px var(--be-accent) !important; }
+    .be-form .be-text-in::placeholder { color: currentColor; opacity: 0.32; text-shadow: none; }
+    .be-form .be-form-hint { margin: 6px 4px 0; }
+    .be-form-pv {
+      margin-top: 6px; padding: 14px 12px; border-radius: 10px; text-align: center; font-size: 15px; line-height: 1.8;
+      background: var(--be-panel-row-bg, rgba(127,127,127,0.14));
+    }
+    /* iOS 分组列表：每项一行；可选的列表里，选中项右侧显示对勾 */
+    .be-ios-list { width: 100%; background: var(--be-panel-row-bg, rgba(127,127,127,0.12)); border-radius: 12px; overflow: hidden; margin: 4px 0 8px; }
+    .be-ios-list[hidden] { display: none; }
+    .be-ios-item {
+      position: relative; display: flex; align-items: center; gap: 10px;
+      width: 100%; min-height: 44px; padding: 6px 14px; box-sizing: border-box; margin: 0;
+      color: var(--be-panel-fg, inherit); font-size: 14px; text-align: left; cursor: pointer;
+      -webkit-tap-highlight-color: transparent; user-select: none; -webkit-user-select: none;
+    }
+    .be-ios-item + .be-ios-item::before { content: ''; position: absolute; top: 0; left: 14px; right: 0; height: 1px; background: currentColor; opacity: 0.08; }
+    .be-ios-item[role="button"]:active { background: rgba(127,127,127,0.12); }
+    .be-ios-sample { flex: 0 0 56px; min-width: 0; text-align: center; white-space: nowrap; font-size: 13px; line-height: 1.7; }
+    .be-ios-tx { display: block; overflow: hidden; text-overflow: ellipsis; }
+    .be-ios-item.be-ios-danger { color: #ff7b7b; justify-content: center; }
+    .be-ios-sample:empty { display: none; }
+    .be-ios-sample .be-hl-sample { color: inherit; width: auto; height: auto; padding: 0 2px; font-weight: 500; line-height: 1.7; font-size: 13px; }
+    .be-ios-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .be-ios-name small { margin-left: 8px; font-size: 11px; opacity: 0.55; }
+    .be-ios-check { flex: 0 0 auto; width: 16px; color: var(--be-accent); visibility: hidden; font-size: 13px; }
+    .be-ios-item.active .be-ios-check { visibility: visible; }
+    .be-ios-chev { flex: 0 0 auto; opacity: 0.35; font-size: 12px; }
+    .be-ios-act {
+      flex: 0 0 auto; width: 32px; height: 32px; min-width: 0; padding: 0; margin: 0;
+      border: 0 !important; border-radius: 50%; background: transparent !important; box-shadow: none !important;
+      color: inherit; opacity: 0.7; cursor: pointer; font-size: 13px;
+    }
+    .be-ios-act:disabled { opacity: 0.2; cursor: default; }
+    .be-ios-item.dim .be-ios-sample, .be-ios-item.dim .be-ios-name { opacity: 0.4; }
+    .be-ios-blk { display: inline-block; width: 2.4em; height: 1em; border-radius: 2px; background: currentColor; vertical-align: -0.12em; }
+    .be-sec-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+    .be-sec-link {
+      background: none !important; border: 0 !important; box-shadow: none !important; padding: 4px 0; margin: 0; min-width: 0;
+      color: var(--be-accent); font-size: 13px; font-family: inherit; cursor: pointer;
+    }
     #be-card .be-mask { cursor: pointer; }
     /* 打码词 chip（设置面板 / 编辑出处） */
     .be-mask-chips { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
@@ -3676,7 +3786,6 @@ $(() => {
       width: 52px; box-sizing: border-box; padding: 5px 8px; border-radius: 6px; font-size: 13px;
       background: var(--be-panel-input-bg); border: 1px solid var(--be-panel-input-border); color: inherit;
     }
-    .be-mask-chip-del { border: 0; background: transparent; color: #ff9b9b; cursor: pointer; width: 30px; height: 30px; }
     .be-mask-chips-empty { font-size: 12px; opacity: 0.6; margin-top: 6px; }
     .be-card .be-avatar {
       width: 44px; height: 44px; border-radius: 50%;
@@ -5413,7 +5522,7 @@ $(() => {
       border-left: 3px solid var(--be-panel-divider);
       padding-left: 10px;
       word-break: break-word;
-      white-space: pre-wrap;                 /* 保留原文的分段换行和段首缩进 */
+      white-space: pre-wrap;                 /* 保留分段换行；行首空白在生成时已去掉 */
     }
     .be-note-qt {
       display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; line-clamp: 3;
@@ -5875,6 +5984,15 @@ $(() => {
       fr.onload = () => resolve(String(fr.result || ''));
       fr.onerror = () => reject(fr.error || new Error('读取失败'));
       fr.readAsText(f);
+    });
+  }
+  function pickTextFile(accept) {
+    return new Promise(resolve => {
+      const input = mainDoc.createElement('input');
+      input.type = 'file'; keepFileInput(input);
+      input.accept = accept || '';
+      input.addEventListener('change', e => resolve((e.target.files && e.target.files[0]) || null));
+      input.click();
     });
   }
   function pickImageFile() {
@@ -7996,6 +8114,20 @@ $(() => {
     if (bar) bar.classList.remove('show');
     if (_hlBarCloser) { mainDoc.removeEventListener('pointerdown', _hlBarCloser, true); _hlBarCloser = null; }
   }
+  // 工具条第二行的样式区、颜色区各自横向滑动：重绘后还原滑动位置；首次显示时把选中项滑入可见范围
+  function syncHlBarScroll(bar, keep) {
+    const areas = [bar.querySelector('.be-hl-sts'), bar.querySelector('.be-hl-cols')];
+    const flag = (el) => el.classList.toggle('more', el.scrollLeft + el.clientWidth < el.scrollWidth - 2);
+    const run = () => areas.forEach((el, i) => {
+      if (!el) return;
+      if (keep) el.scrollLeft = keep[i] || 0;
+      else { const a = el.querySelector('.active'); if (a) el.scrollLeft = Math.max(0, a.offsetLeft - el.offsetLeft - el.clientWidth + a.offsetWidth + 8); }
+      flag(el);
+    });
+    areas.forEach(el => el && el.addEventListener('scroll', () => flag(el), { passive: true }));
+    run();
+    try { mainWin.requestAnimationFrame(run); } catch (e) {}
+  }
   function renderHlBar(bar, noteId) {
     const note = findNoteById(noteId);
     if (!note) return;
@@ -8003,6 +8135,11 @@ $(() => {
     const curColor = String(note.color || '').toLowerCase();
     const isThoughtOnly = !!note.thoughtOnly;
     const initialCustomColor = (/^#[0-9a-f]{6}$/i.test(note.color || '') ? note.color : '') || settings.underlineColor || '#c9a76a';
+    const palette = getPaletteColors();
+    // 当前颜色是自选色（不在色系里）时，自选按钮显示这个颜色并标为选中
+    const ownColor = /^#[0-9a-f]{6}$/.test(curColor) && !palette.some(c => c.toLowerCase() === curColor);
+    const keep = bar._beNote === noteId ? ['.be-hl-sts', '.be-hl-cols'].map(s => { const el = bar.querySelector(s); return el ? el.scrollLeft : 0; }) : null;
+    bar._beNote = noteId;
     bar.innerHTML = `
       <div class="be-hl-row1">
         <button data-act="copy">复制</button>
@@ -8015,20 +8152,22 @@ $(() => {
         ${settings.mergeEnabled ? `<button data-act="merge" class="${isInMergeBasket(noteId) ? 'active' : ''}">${isInMergeBasket(noteId) ? '已加入合并' : '加入合并'}</button>` : ''}
       </div>
       <div class="be-hl-row2">
-        <button class="be-hl-st ${curStyle==='underline'?'active':''}" data-st="underline" title="下划线"><span class="be-hl-sample sample-underline">A</span></button>
-        <button class="be-hl-st ${curStyle==='wavy'?'active':''}" data-st="wavy" title="波浪线"><span class="be-hl-sample sample-wavy">A</span></button>
-        <button class="be-hl-st ${curStyle==='marker'?'active':''}" data-st="marker" title="荧光笔"><span class="be-hl-sample sample-marker">A</span></button>
-        ${hlCustomList().map(s => `<button class="be-hl-st ${curStyle===('custom-'+s.id)?'active':''}" data-st="custom-${s.id}" title="${escapeHtml(s.name || '自定义样式')}"><span class="be-hl-sample sample-custom-${s.id}">A</span></button>`).join('')}
+        <div class="be-hl-sts be-hl-row2-scroll">
+          ${hlStyleShown(curStyle).map(s => `<button class="be-hl-st ${curStyle===s.key?'active':''}" data-st="${escapeHtml(s.key)}" title="${escapeHtml(s.name)}">${hlSampleHtml(s.key)}</button>`).join('')}
+        </div>
         <span class="be-hl-divider"></span>
-        <button class="be-hl-col be-hl-col-auto ${curColor==='auto'?'active':''}" data-col="auto" title="自适应：跟随主题色">A</button>
-        <button class="be-hl-col be-hl-col-clear ${curColor==='transparent'?'active':''}" data-col="transparent" title="透明：保留划线记录，不显示线条"></button>
-        ${getPaletteColors().map(c => `<button class="be-hl-col ${curColor===c.toLowerCase()?'active':''}" data-col="${c}" style="background:${c};"></button>`).join('')}
-        <span class="be-hl-col rainbow" title="自定义颜色">
-          +
-          <input type="color" class="be-hl-col-input" value="${escapeHtml(initialCustomColor)}">
-        </span>
+        <div class="be-hl-cols be-hl-row2-scroll">
+          <button class="be-hl-col be-hl-col-auto ${curColor==='auto'?'active':''}" data-col="auto" title="自适应：跟随主题色">A</button>
+          <button class="be-hl-col be-hl-col-clear ${curColor==='transparent'?'active':''}" data-col="transparent" title="透明：保留划线记录，不显示线条"></button>
+          ${palette.map(c => `<button class="be-hl-col ${curColor===c.toLowerCase()?'active':''}" data-col="${c}" style="background:${c};"></button>`).join('')}
+          <span class="be-hl-col rainbow ${ownColor ? 'active' : ''}" title="自选颜色" ${ownColor ? `style="background:${curColor};"` : ''}>
+            +
+            <input type="color" class="be-hl-col-input" value="${escapeHtml(initialCustomColor)}">
+          </span>
+        </div>
       </div>
     `;
+    syncHlBarScroll(bar, keep);
     bar.querySelectorAll('.be-hl-row1 button').forEach(b => {
       b.addEventListener('click', () => {
         const act = b.getAttribute('data-act');
@@ -8756,7 +8895,7 @@ $(() => {
                 </div>
                 <div class="be-src-field">
                   <label>默认打码形式</label>
-                  <div class="be-radio-group be-radio-wrap" id="be-src-mask-style"></div>
+                  <div class="be-ios-list" id="be-src-mask-style"></div>
                 </div>
                 <div class="be-src-field" id="be-src-mask-char-field">
                   <label>自定义符号</label>
@@ -8889,7 +9028,7 @@ $(() => {
     const syncMaskStyle = () => {
       const st = maskStyleValid(settings.maskStyle) ? settings.maskStyle : 'block';
       const grp = mask.querySelector('#be-src-mask-style');
-      if (grp) grp.innerHTML = maskStyleOptions().map(([v, n]) => `<button type="button" class="be-radio-opt ${v === st ? 'active' : ''}" data-v="${escapeHtml(v)}">${escapeHtml(n)}</button>`).join('');
+      if (grp) grp.innerHTML = maskStyleRows(st, 'data-v', false);
       const cf = mask.querySelector('#be-src-mask-char-field');
       if (cf) cf.style.display = (st === 'custom') ? '' : 'none';
       const tf = mask.querySelector('#be-src-mask-text-field');
@@ -8939,7 +9078,7 @@ $(() => {
         .forEach(b => b.classList.toggle('active', (settings.avatarType || 'user') === b.getAttribute('data-v')));
     // 打码形式：reNew 克隆掉旧监听后用事件委托处理四个 pill
     reNew('#be-src-mask-style', (e) => {
-      const btn = e.target.closest('.be-radio-opt');
+      const btn = e.target.closest('[data-v]');
       if (!btn) return;
       settings.maskStyle = btn.getAttribute('data-v');
       saveSettings(settings);
@@ -9292,22 +9431,13 @@ $(() => {
     sheet.querySelector('#be-ts-confirm').addEventListener('click', closeSheet);
   }
 
-  // 笔记显示：划线通常从段首缩进之后开始，首段没有缩进而下一段有；显示时给首段补上同样的缩进（不改数据）
-  function indentFirst(text) {
-    const s = String(text || '');
-    const lines = s.split(/\r?\n/);
-    const WS = /^[ \t\u00a0\u3000]+(?=\S)/;
-    const first = lines.findIndex(x => x.trim());
-    if (first < 0 || /^[ \t\u00a0\u3000]/.test(lines[first])) return s;
-    const next = lines.findIndex((x, i) => i > first && x.trim());
-    const m = next > 0 ? WS.exec(lines[next]) : null;
-    if (!m) return s;
-    lines[first] = m[0] + lines[first];
-    return lines.join('\n');
+  // 笔记显示用的分段：去掉每段行首的空白和空行（不改数据）。列表里按此显示，不缩进
+  function noteParas(text) {
+    return String(text || '').split(/\r?\n+/).map(x => x.replace(/^[ \t\u00a0\u3000]+/, '')).filter(x => x.trim());
   }
-  // 笔记全文显示：段落之间留出间距
+  // 笔记全文显示：每段统一缩进两格，段落之间留出间距
   function paraHtml(text) {
-    return indentFirst(text).split(/\r?\n+/).map(x => escapeHtml(x)).join('<span class="be-para-gap"></span>');
+    return noteParas(text).map(x => '\u3000\u3000' + escapeHtml(x)).join('<span class="be-para-gap"></span>');
   }
   // 笔记列表：超过 3 行的条目显示「展开」按钮，在列表内展开 / 收起
   const _noteOpen = new Set();
@@ -9332,33 +9462,88 @@ $(() => {
     const wd = w * Math.sqrt(1 - z * z);
     return 1 - Math.exp(-z * w * t) * (Math.cos(wd * t) + (z * w / wd) * Math.sin(wd * t));
   }
+  // 把弹簧位移采样成关键帧（交给浏览器的动画接口播放，不在每一帧用脚本改排版）
+  function springFrames(bounce, dist) {
+    let end = 0.5;                            // 感知时长 0.5 秒；余下的衰减尾部到位移小于半个像素时结束
+    while (end < 1.2 && Math.abs(1 - springAt(end, 0.5, bounce)) * dist >= 0.5) end += 0.02;
+    const n = Math.max(12, Math.round(end * 60));
+    const ps = [];
+    for (let i = 0; i <= n; i++) ps.push(i === n ? 1 : springAt(end * i / n, 0.5, bounce));
+    return { ps, dur: Math.round(end * 1000) };
+  }
+  // 列表内展开 / 收起。排版只切换一次；过程用位移和裁剪做（不触发逐帧重排）：
+  // 卡片和引文用裁剪露出 / 收起内容，卡片内外位置会变的元素各自做位移
   function toggleNoteFold(btn) {
     const q = btn.previousElementSibling;
     const inner = q && q.firstElementChild;
     if (!q || !inner || q._beFolding) return;
     const id = btn.getAttribute('data-fold');
     const opening = !q.classList.contains('open');
+    const card = q.closest('.be-note-card') || q.parentElement;
     let reduce = false;
     try { reduce = mainWin.matchMedia('(prefers-reduced-motion: reduce)').matches; } catch (e) {}
-    // 两个状态的高度：折叠（3 行）和展开（全文）
-    let hC, hF;
-    if (opening) { hC = q.offsetHeight; q.classList.add('open'); hF = q.offsetHeight; }
-    else { hF = q.offsetHeight; q.classList.remove('open'); hC = q.offsetHeight; q.classList.add('open'); }
-    if (opening) _noteOpen.add(id); else _noteOpen.delete(id);
-    btn.textContent = opening ? '收起' : '展开';
+    const setState = (open) => q.classList.toggle('open', open);
+    const commit = () => {
+      if (opening) _noteOpen.add(id); else _noteOpen.delete(id);
+      btn.textContent = opening ? '收起' : '展开';
+    };
+    // 估算高度变化量：用来决定卡片后面要带上多少个元素
+    let est = 0;
+    if (opening) est = inner.scrollHeight - inner.clientHeight;
+    else { const lh = parseFloat(mainWin.getComputedStyle(inner).lineHeight) || 20; est = q.offsetHeight - lh * 3; }
+    if (!(est > 1) || typeof card.animate !== 'function') { setState(opening); commit(); return; }
+    // 所在的滚动容器
+    let scroller = card.parentElement;
+    while (scroller && scroller !== mainDoc.body) {
+      const oy = mainWin.getComputedStyle(scroller).overflowY;
+      if ((oy === 'auto' || oy === 'scroll') && scroller.scrollHeight > scroller.clientHeight + 1) break;
+      scroller = scroller.parentElement;
+    }
+    if (scroller === mainDoc.body) scroller = null;
+    const cb = card.getBoundingClientRect();
+    // 收起时卡片顶部已滚出可视范围：直接收起，并把卡片滚回可视范围
+    if (!opening && scroller && cb.top < scroller.getBoundingClientRect().top) {
+      setState(false); commit();
+      scroller.scrollTop += card.getBoundingClientRect().top - scroller.getBoundingClientRect().top - 8;
+      try { card.animate([{ opacity: 0.4 }, { opacity: 1 }], { duration: 200, easing: 'ease-out' }); } catch (e) {}
+      return;
+    }
+    // 位置会变的元素：卡片内引文所在各层的兄弟元素，以及卡片之后、可视范围附近的元素
+    const vh = mainWin.innerHeight || 800;
+    const movers = [];
+    for (let el = q; el && el !== card; el = el.parentElement) Array.from(el.parentElement.children).forEach(c => { if (c !== el) movers.push(c); });
+    for (let a = card, lv = 0; a && a !== scroller && a !== mainDoc.body && lv < 4; a = a.parentElement, lv++) {
+      for (let sib = a.nextElementSibling; sib; sib = sib.nextElementSibling) {
+        if (sib.getBoundingClientRect().top > vh + est + 60) break;
+        movers.push(sib);
+      }
+    }
+    const before = movers.map(m => m.getBoundingClientRect().top);
+    const hQ0 = q.offsetHeight;
+    setState(opening);
+    const after = movers.map(m => m.getBoundingClientRect().top);
+    const hQ1 = q.offsetHeight;
+    const dCard = Math.abs(card.getBoundingClientRect().height - cb.height);
+    const hC = opening ? hQ0 : hQ1, hF = opening ? hQ1 : hQ0;
+    commit();
+    if (!(hF > hC + 1)) return;
+    if (!opening) setState(true);             // 收起：过程中保持展开时的排版，结束时一次切换
+    q._beFolding = true;
+    const anims = [];
+    let ghost = null, done = false;
     const finish = () => {
+      if (done) return;
+      done = true;
       q._beFolding = false;
-      if (!opening) q.classList.remove('open');
-      q.style.height = ''; q.style.overflow = ''; q.style.position = '';
+      if (!opening) setState(false);
+      anims.forEach(x => { try { x.cancel(); } catch (e) {} });
+      q.style.position = '';
       inner.style.clipPath = ''; inner.style.webkitClipPath = '';
       if (ghost) ghost.remove();
     };
-    let ghost = null;
-    if (!(hF > hC + 1)) { finish(); return; }
-    q._beFolding = true;
     // 前 3 行保持不动；3 行以下的内容用一份副本单独做透明度过渡
     const clipTop = `inset(0 0 ${hF - hC}px 0)`, clipRest = `inset(${hC}px 0 0 0)`;
-    q.style.position = 'relative'; q.style.overflow = 'hidden';
+    q.style.position = 'relative';
     ghost = inner.cloneNode(true);
     ghost.setAttribute('aria-hidden', 'true');
     ghost.style.cssText = `position:absolute;left:${inner.offsetLeft}px;top:${inner.offsetTop}px;width:${inner.offsetWidth}px;margin:0;pointer-events:none;clip-path:${clipRest};-webkit-clip-path:${clipRest};opacity:${opening ? 0 : 1};`;
@@ -9366,27 +9551,23 @@ $(() => {
     q.appendChild(ghost);
     const fade = reduce ? { duration: 200, easing: 'ease-out', fill: 'both' }
       : (opening ? { duration: 300, delay: 80, easing: 'ease-out', fill: 'both' } : { duration: 150, easing: 'ease-out', fill: 'both' });
-    try { ghost.animate([{ opacity: opening ? 0 : 1 }, { opacity: opening ? 1 : 0 }], fade); } catch (e) { ghost.style.opacity = opening ? 1 : 0; }
-    if (reduce) {
-      q.style.height = hF + 'px';
-      setTimeout(finish, 210);
-      return;
-    }
-    const from = opening ? hC : hF, to = opening ? hF : hC, bounce = opening ? 0.15 : 0;
-    q.style.height = from + 'px';
-    const raf = mainWin.requestAnimationFrame ? mainWin.requestAnimationFrame.bind(mainWin) : (f => setTimeout(() => f(Date.now()), 16));
-    let t0 = 0;
-    const tick = (now) => {
-      if (!q.isConnected) { q._beFolding = false; return; }
-      if (!t0) t0 = now;
-      const t = (now - t0) / 1000;
-      const p = springAt(t, 0.5, bounce);
-      // 感知时长 0.5 秒；余下的衰减尾部到位移小于半个像素时结束
-      if (t > 0.5 && Math.abs(1 - p) * Math.abs(to - from) < 0.5 || t > 1.2) { finish(); return; }
-      q.style.height = (from + (to - from) * p) + 'px';
-      raf(tick);
-    };
-    raf(tick);
+    try { anims.push(ghost.animate([{ opacity: opening ? 0 : 1 }, { opacity: opening ? 1 : 0 }], fade)); } catch (e) { ghost.style.opacity = opening ? 1 : 0; }
+    if (reduce) { setTimeout(finish, 210); return; }
+    const { ps, dur } = springFrames(opening ? 0.15 : 0, hF - hC);
+    const k = (p) => opening ? 1 - p : p;     // 距「展开时的排版」还差多少（1 = 折叠的样子，0 = 展开的样子）
+    const opt = { duration: dur, easing: 'linear', fill: 'forwards' };
+    const radius = mainWin.getComputedStyle(card).borderRadius || '0px';
+    try {
+      anims.push(card.animate(ps.map(p => ({ clipPath: `inset(0 0 ${Math.max(0, dCard * k(p)).toFixed(2)}px 0 round ${radius})` })), opt));
+      anims.push(q.animate(ps.map(p => ({ clipPath: `inset(0 0 ${Math.max(0, (hF - hC) * k(p)).toFixed(2)}px 0)` })), opt));
+      movers.forEach((m, i) => {
+        const d = opening ? before[i] - after[i] : after[i] - before[i];   // 相对展开排版的位移，负数为向上
+        if (Math.abs(d) < 0.5) return;
+        anims.push(m.animate(ps.map(p => ({ transform: `translateY(${(d * k(p)).toFixed(2)}px)` })), opt));
+      });
+      anims[anims.length - 1].onfinish = finish;
+    } catch (e) { finish(); return; }
+    setTimeout(finish, dur + 150);
   }
   function openExcerptModal(text, opts = {}) {
     currentThoughtText = opts.thoughtText || '';
@@ -12861,11 +13042,7 @@ $(() => {
           <div class="be-row">
             <label style="flex:1;">打码形式</label>
           </div>
-          <div class="be-row">
-            <div class="be-radio-group be-radio-wrap" id="be-mask-style-group" style="width:100%;">
-              ${maskStyleOptions().map(([v, n]) => `<button type="button" class="be-radio-opt ${(maskStyleValid(settings.maskStyle) ? settings.maskStyle : 'block') === v ? 'active' : ''}" data-v="${escapeHtml(v)}">${escapeHtml(n)}</button>`).join('')}
-            </div>
-          </div>
+          <div class="be-ios-list" id="be-mask-style-group">${maskStyleRows(maskStyleValid(settings.maskStyle) ? settings.maskStyle : 'block', 'data-v', false)}</div>
           <div class="be-row be-row-stack" id="be-mask-char-row" ${settings.maskStyle === 'custom' ? '' : 'hidden'}>
             ${textInput('be-mask-char-in', settings.maskCustomChar, '例如 ✕ ※ ＊ ▩')}
           </div>
@@ -12874,11 +13051,11 @@ $(() => {
             ${hint('「文字」形式把整个词替换为指定文字。点击上方的词可为每个词单独填写替换内容。')}
           </div>
           <div class="be-subh">自定义打码样式</div>
-          <div class="be-snip-list" id="be-mkc-list">
-            ${maskCssList().map(s => `<div class="be-snip-row" data-id="${escapeHtml(s.id)}"><span class="be-snip-sample">${[...String(s.char || '')].length ? `<span class="be-mask be-mask-css be-mkc-${s.id}">${escapeHtml([...s.char].length === 1 ? s.char.repeat(2) : s.char)}</span>` : `<span class="be-mask be-mask-css be-mask-cssbox be-mkc-${s.id}" style="width:2em"></span>`}</span><span class="be-snip-name">${escapeHtml(s.name || '未命名')}</span><button class="be-btn" data-snip-edit="${escapeHtml(s.id)}" style="padding:3px 10px;font-size:12px;">编辑</button></div>`).join('')}
+          <div class="be-ios-list" id="be-mkc-list" ${maskCssList().length ? '' : 'hidden'}>
+            ${maskCssList().map(s => `<div class="be-ios-item" role="button" tabindex="0" data-snip-edit="${escapeHtml(s.id)}"><span class="be-ios-sample">${maskSampleHtml('css-' + s.id)}</span><span class="be-ios-name">${escapeHtml(s.name || '未命名')}</span><i class="fa-solid fa-chevron-right be-ios-chev"></i></div>`).join('')}
           </div>
           <div class="be-row"><button class="be-btn" id="be-mkc-add">新建样式</button></div>
-          ${hint('以字符和 CSS 声明定义一种打码外观。保存后出现在上方的打码形式中。')}
+          ${hint('以字符和 CSS 声明定义打码外观。保存后列入上方的打码形式。点击一行可编辑。')}
         </div>
       </div>
       ` : ''}
@@ -12899,15 +13076,15 @@ $(() => {
       </div>
 
       <div class="be-sec">
-        <h4>默认样式</h4>
-        <div class="be-row">
-          <div class="be-radio-group" id="be-hl-group">
-            <button class="be-radio-opt ${settings.highlightStyle==='underline'?'active':''}" data-v="underline">下划线</button>
-            <button class="be-radio-opt ${settings.highlightStyle==='wavy'?'active':''}" data-v="wavy">波浪线</button>
-            <button class="be-radio-opt ${settings.highlightStyle==='marker'?'active':''}" data-v="marker">荧光笔</button>
-            ${hlCustomList().map(s => `<button class="be-radio-opt ${settings.highlightStyle===('custom-'+s.id)?'active':''}" data-v="custom-${s.id}">${escapeHtml(s.name || '自定义样式')}</button>`).join('')}
-          </div>
+        <div class="be-sec-head"><h4>默认样式</h4><button type="button" class="be-sec-link" id="be-hls-manage">${_hlManage ? '完成' : '排序与隐藏'}</button></div>
+        <div class="be-ios-list" id="be-hls-list">${hlStyleRowsHtml()}</div>
+        <div class="be-row" style="gap:8px;flex-wrap:wrap;">
+          <button class="be-btn" id="be-hlc-add">新建样式</button>
+          <button class="be-btn" id="be-hlc-import">导入</button>
+          <button class="be-btn" id="be-hlc-export">导出</button>
         </div>
+        ${hint(_hlManage ? '调整样式在划线工具条中的顺序。隐藏的样式不列入工具条，已有划线不受影响。'
+                         : '点击一行，将其设为新建划线的默认样式。自定义样式以 CSS 声明定义，可导入、导出。')}
         <div class="be-row">
           <label style="flex:1;">下划线颜色</label>
           <input type="color" id="be-color-underline" value="${escapeHtml(settings.underlineColor || '#c9a76a')}">
@@ -12931,15 +13108,6 @@ $(() => {
           ${toggleHtml('be-strip', !!settings.stripStyle)}
         </div>
         ${hint('划线工具条的颜色列表另有两项：「自适应」跟随主题色；「透明」保留划线记录、不显示线条。')}
-      </div>
-
-      <div class="be-sec">
-        <h4>自定义划线样式</h4>
-        <div class="be-snip-list" id="be-hlc-list">
-          ${hlCustomList().map(s => `<div class="be-snip-row" data-id="${escapeHtml(s.id)}"><span class="be-snip-sample"><span class="be-hl-sample sample-custom-${s.id}">文字</span></span><span class="be-snip-name">${escapeHtml(s.name || '未命名')}</span><button class="be-btn" data-snip-edit="${escapeHtml(s.id)}" style="padding:3px 10px;font-size:12px;">编辑</button></div>`).join('')}
-        </div>
-        <div class="be-row"><button class="be-btn" id="be-hlc-add">新建样式</button></div>
-        ${hint('以 CSS 声明定义一种划线外观。保存后出现在划线工具条的样式列表和上方的默认样式中。')}
       </div>
 
       <div class="be-sec">
@@ -13259,7 +13427,62 @@ $(() => {
       });
     });
     body.querySelector('#be-hlc-add')?.addEventListener('click', async () => { if (await editStyleSnippet('hl')) renderSettings(); });
-    body.querySelectorAll('#be-hlc-list [data-snip-edit]').forEach(b => b.addEventListener('click', async () => { if (await editStyleSnippet('hl', b.getAttribute('data-snip-edit'))) renderSettings(); }));
+    body.querySelector('#be-hls-manage')?.addEventListener('click', () => { _hlManage = !_hlManage; renderSettings(); });
+    body.querySelector('#be-hls-list')?.addEventListener('click', async (e) => {
+      const row = e.target.closest('[data-k]');
+      if (!row) return;
+      const k = row.getAttribute('data-k');
+      const actEl = e.target.closest('[data-hls]');
+      const act = actEl ? actEl.getAttribute('data-hls') : '';
+      if (act === 'edit') { if (await editStyleSnippet('hl', k.replace(/^custom-/, ''))) renderSettings(); return; }
+      if (act === 'up' || act === 'down') {
+        const keys = hlStyleAll().map(s => s.key), i = keys.indexOf(k), j = i + (act === 'up' ? -1 : 1);
+        if (i < 0 || j < 0 || j >= keys.length) return;
+        [keys[i], keys[j]] = [keys[j], keys[i]];
+        settings.hlStyleOrder = keys; saveSettings(settings); renderSettings();
+        return;
+      }
+      if (act === 'vis') {
+        const hid = new Set(Array.isArray(settings.hlStyleHidden) ? settings.hlStyleHidden : []);
+        if (hid.has(k)) hid.delete(k);
+        else {
+          if (hlStyleAll().filter(s => !s.hidden).length <= 1) { toast('至少保留一种显示的样式', 'info'); return; }
+          hid.add(k);
+        }
+        settings.hlStyleHidden = [...hid]; saveSettings(settings); renderSettings();
+        return;
+      }
+      if (_hlManage) return;
+      settings.highlightStyle = k;
+      saveSettings(settings);
+      body.querySelectorAll('#be-hls-list .be-ios-item').forEach(r => r.classList.toggle('active', r === row));
+    });
+    body.querySelector('#be-hlc-export')?.addEventListener('click', () => {
+      const list = hlCustomList();
+      if (!list.length) { toast('没有可导出的自定义样式', 'info'); return; }
+      const data = { type: 'book-excerpt-hl-styles', version: 1, styles: list.map(s => ({ name: s.name, css: s.css })) };
+      triggerDownload(new mainWin.Blob([JSON.stringify(data, null, 2)], { type: 'application/json' }), '书摘划线样式.json');
+    });
+    body.querySelector('#be-hlc-import')?.addEventListener('click', async () => {
+      const f = await pickTextFile('.json,application/json');
+      if (!f) return;
+      let n = 0;
+      try {
+        const data = JSON.parse(await readFileText(f));
+        const arr = Array.isArray(data) ? data : (data && Array.isArray(data.styles) ? data.styles : null);
+        if (!arr) throw new Error('format');
+        if (!Array.isArray(settings.hlCustomStyles)) settings.hlCustomStyles = [];
+        arr.forEach((s, i) => {
+          const name = String((s && s.name) || '').trim().slice(0, 20), css = cssDecls((s && s.css) || '');
+          if (!name || !css) return;
+          if (settings.hlCustomStyles.some(x => x && x.name === name && x.css === css)) return;
+          settings.hlCustomStyles.push({ id: 's' + Date.now().toString(36) + i, name, css });
+          n++;
+        });
+      } catch (e) { toast('导入失败：文件内容不是书摘划线样式', 'error'); return; }
+      if (n) { saveSettings(settings); injectCustomTemplateStyles(); renderSettings(); }
+      toast(n ? `已导入 ${n} 个样式` : '文件中没有新的样式', n ? 'success' : 'info');
+    });
     body.querySelector('#be-mkc-add')?.addEventListener('click', async () => { if (await editStyleSnippet('mask')) { renderSettings(); refreshCard(); } });
     body.querySelectorAll('#be-mkc-list [data-snip-edit]').forEach(b => b.addEventListener('click', async () => { if (await editStyleSnippet('mask', b.getAttribute('data-snip-edit'))) { renderSettings(); refreshCard(); } }));
     body.querySelector('#be-mask-text-in')?.addEventListener('input', e => {
@@ -13575,11 +13798,11 @@ $(() => {
       saveSettings(settings);
       refreshCard();
     });
-    body.querySelectorAll('#be-mask-style-group .be-radio-opt').forEach(btn => {
+    body.querySelectorAll('#be-mask-style-group [data-v]').forEach(btn => {
       btn.addEventListener('click', () => {
         settings.maskStyle = btn.getAttribute('data-v');
         saveSettings(settings);
-        body.querySelectorAll('#be-mask-style-group .be-radio-opt').forEach(b => b.classList.toggle('active', b === btn));
+        body.querySelectorAll('#be-mask-style-group [data-v]').forEach(b => b.classList.toggle('active', b === btn));
         body.querySelector('#be-mask-char-row').hidden = settings.maskStyle !== 'custom';
         const tr = body.querySelector('#be-mask-text-row'); if (tr) tr.hidden = settings.maskStyle !== 'text';
         refreshCard();
@@ -13920,7 +14143,7 @@ $(() => {
               <div class="be-note-body">
                 ${it.merged ? `<div class="be-note-merged-tag">合并 · ${it.mergedCount || ''} 段</div>` : ''}
                 ${ths.length ? `<div class="be-note-thought-text">${escapeHtml(ths[0].text)}</div>` : ''}
-                <div class="be-note-quote ${ths.length ? '' : 'plain'} ${_noteOpen.has(it.id) ? 'open' : ''}"><div class="be-note-qt">${escapeHtml(indentFirst(it.text))}</div></div>
+                <div class="be-note-quote ${ths.length ? '' : 'plain'} ${_noteOpen.has(it.id) ? 'open' : ''}"><div class="be-note-qt">${escapeHtml(noteParas(it.text).join('\n'))}</div></div>
                 <button class="be-note-fold" type="button" data-fold="${it.id}" hidden>${_noteOpen.has(it.id) ? '收起' : '展开'}</button>
                 ${ths.length > 1 ? `<div class="be-note-more">+${ths.length - 1} 条想法</div>` : ''}
                 <div class="be-note-foot">
@@ -17522,19 +17745,20 @@ $(() => {
     });
   }
   // 多字段表单：fields [{key, label, type: 'text' | 'area', value, placeholder, hint, max}]；返回 {ok, del, values}
-  function beForm({ title = '', fields = [], okText = '保存', delText = '' } = {}) {
+  function beForm({ title = '', fields = [], okText = '保存', delText = '', preview = null } = {}) {
     return new Promise(resolve => {
       mainDoc.getElementById('be-confirm-mask')?.remove();
       const mask = stampGen(mainDoc.createElement('div'));
       mask.id = 'be-confirm-mask';
       mask.className = 'be-import-tpl-mask open';
       mask.innerHTML = `
-        <div class="be-import-tpl-box be-confirm-box be-imp-box">
+        <div class="be-import-tpl-box be-confirm-box be-imp-box be-form">
           ${title ? `<div class="be-src-title">${escapeHtml(title)}</div>` : ''}
           ${fields.map(f => `<label class="be-form-field"><span>${escapeHtml(f.label || '')}</span>${f.type === 'area'
             ? `<textarea class="be-text-in" data-k="${escapeHtml(f.key)}" spellcheck="false" placeholder="${escapeHtml(f.placeholder || '')}">${escapeHtml(f.value || '')}</textarea>`
             : `<input type="text" class="be-text-in" data-k="${escapeHtml(f.key)}" maxlength="${f.max || 40}" value="${escapeHtml(f.value || '')}" placeholder="${escapeHtml(f.placeholder || '')}">`}${f.hint ? `<div class="be-form-hint">${escapeHtml(f.hint)}</div>` : ''}</label>`).join('')}
-          <div class="be-src-actions" style="margin-top:14px;">
+          ${preview ? `<div class="be-form-field"><span>预览</span><div class="be-form-pv" data-pv></div></div>` : ''}
+          <div class="be-src-actions" style="margin-top:16px;">
             ${delText ? `<button class="be-btn danger" data-ok="del" style="margin-right:auto;">${escapeHtml(delText)}</button>` : ''}
             <button class="be-btn" data-ok="0">取消</button>
             <button class="be-btn primary" data-ok="1">${escapeHtml(okText)}</button>
@@ -17542,9 +17766,13 @@ $(() => {
         </div>`;
       mainDoc.body.appendChild(mask);
       detectAndApplyTheme();
+      const read = () => { const values = {}; mask.querySelectorAll('[data-k]').forEach(el => { values[el.getAttribute('data-k')] = el.value; }); return values; };
+      const pv = mask.querySelector('[data-pv]');
+      const drawPv = () => { if (pv && preview) { try { pv.innerHTML = preview(read()); } catch (e) {} } };
+      mask.addEventListener('input', drawPv);
+      drawPv();
       const done = (r) => {
-        const values = {};
-        mask.querySelectorAll('[data-k]').forEach(el => { values[el.getAttribute('data-k')] = el.value; });
+        const values = read();
         mask.remove();
         resolve({ ok: r === '1', del: r === 'del', values });
       };
@@ -17565,12 +17793,19 @@ $(() => {
     const cur = id ? list.find(s => s && s.id === id) : null;
     const fields = [{ key: 'name', label: '名称', value: cur ? cur.name : '', placeholder: isHl ? '例如：点线' : '例如：方框', max: 20 }];
     if (!isHl) fields.push({ key: 'char', label: '字符（可留空）', value: cur ? cur.char : '', placeholder: '例如 □', max: 8,
-      hint: '填 1 个字符时按被打码词的字数重复；填多个字符时原样显示；留空时显示为与原词等宽的空盒，外观由下方 CSS 决定。' });
+      hint: '1 个字符：按原词字数重复。多个字符：原样显示。留空：显示为与原词等宽的空盒。' });
     fields.push({ key: 'css', label: 'CSS 声明', type: 'area', value: cur ? cur.css : '',
       placeholder: isHl ? 'border-bottom: 2px dotted var(--be-line);' : 'color: transparent;\nborder: 1px solid currentColor;\nborder-radius: 2px;',
-      hint: isHl ? '只填声明，不写选择器和花括号。var(--be-line) 为该条划线所选的颜色。导出图片中的显示可能与聊天中不完全一致。'
-                 : '只填声明，不写选择器和花括号。作用于卡片中的打码块。导出图片中的显示可能与预览不完全一致。' });
-    const r = await beForm({ title: (cur ? '编辑' : '新建') + (isHl ? '划线样式' : '打码样式'), fields, delText: cur ? '删除' : '' });
+      hint: isHl ? '仅填写声明，不含选择器和花括号。var(--be-line) 表示该条划线的颜色。导出图片的显示效果可能与聊天界面不一致。'
+                 : '仅填写声明，不含选择器和花括号。作用于卡片中的打码块。导出图片的显示效果可能与预览不一致。' });
+    // 预览：按当前填写的内容即时显示效果
+    const preview = (v) => {
+      const css = escapeHtml(cssDecls(v.css));
+      if (isHl) return `示例<span style="--be-line: var(--be-accent); ${css}">划线文字</span>示例`;
+      const chars = [...String(v.char || '').trim()];
+      return `示例<span style="${chars.length ? '' : 'display:inline-block;width:2em;height:1em;vertical-align:-0.12em;'}${css}">${escapeHtml(chars.length === 1 ? chars[0].repeat(2) : chars.join(''))}</span>示例`;
+    };
+    const r = await beForm({ title: (cur ? '编辑' : '新建') + (isHl ? '划线样式' : '打码样式'), fields, delText: cur ? '删除' : '', preview });
     if (r.del && cur) {
       if (!(await beConfirm({ text: `删除样式「${cur.name || '未命名'}」？${isHl ? '使用该样式的划线将显示为下划线。' : '使用该样式的打码词将改用默认打码形式。'}`, okText: '删除' })).ok) return false;
       settings[key] = list.filter(s => s !== cur);
