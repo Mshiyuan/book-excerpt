@@ -6238,12 +6238,77 @@ $(() => {
     const rects = range.getClientRects();
     return rects.length ? rects[rects.length - 1] : range.getBoundingClientRect();
   }
+  // 选区的一端跑到聊天区之外（顶部栏、底部输入栏）时，按文档顺序会连带选中中间的全部消息。两种来源：
+  // ① 选中后滑动页面，选区的一端滑出屏幕，再拖动另一端时，手机浏览器按屏幕边缘的位置重新取这一端，落在顶部栏或输入栏上；
+  // ② 拖动时手指直接落在顶部栏或输入栏上。
+  // 处理：①恢复成滑出屏幕前的那一端（_selGood 记着上一次两端都在聊天区内的选区）；②收回到聊天区可见范围边缘的那行文字
+  let _selGood = null;
+  function clampSelectionToChat(sel, range) {
+    try {
+      const chat = mainDoc.getElementById('chat');
+      if (!chat) return range;
+      const sIn = chat.contains(range.startContainer), eIn = chat.contains(range.endContainer);
+      if (sIn && eIn) {
+        _selGood = { sc: range.startContainer, so: range.startOffset, ec: range.endContainer, eo: range.endOffset };
+        return range;
+      }
+      if (sIn === eIn) return range;
+      // ① 上一次的那一端仍在文档里，且已经滑出聊天区可见范围：恢复它
+      const g = _selGood;
+      if (g) {
+        const node = sIn ? g.ec : g.sc, off = sIn ? g.eo : g.so;
+        if (node && node.isConnected && chat.contains(node)) {
+          const pr = mainDoc.createRange();
+          pr.setStart(node, off); pr.setEnd(node, off);
+          let rc = pr.getClientRects()[0];
+          if (!rc) { const el = node.nodeType === 1 ? node : node.parentElement; rc = el && el.getBoundingClientRect(); }
+          const cr0 = chat.getBoundingClientRect();
+          const offscreen = rc && (sIn ? rc.top >= cr0.bottom - 2 : rc.bottom <= cr0.top + 2);
+          if (offscreen) {
+            const back = mainDoc.createRange();
+            if (sIn) { back.setStart(range.startContainer, range.startOffset); back.setEnd(node, off); }
+            else { back.setStart(node, off); back.setEnd(range.endContainer, range.endOffset); }
+            if (!back.collapsed) {
+              sel.setBaseAndExtent(back.startContainer, back.startOffset, back.endContainer, back.endOffset);
+              return sel.rangeCount ? sel.getRangeAt(0) : back;
+            }
+          }
+        }
+      }
+      const kept = sIn ? range.startContainer : range.endContainer;
+      const keptEl = kept.nodeType === 1 ? kept : kept.parentElement;
+      if (!keptEl || !keptEl.closest('.mes_text')) return range;
+      const cr = chat.getBoundingClientRect();
+      const caretAt = (x, y) => {
+        if (mainDoc.caretPositionFromPoint) { const p = mainDoc.caretPositionFromPoint(x, y); return p ? [p.offsetNode, p.offset] : null; }
+        if (mainDoc.caretRangeFromPoint) { const r = mainDoc.caretRangeFromPoint(x, y); return r ? [r.startContainer, r.startOffset] : null; }
+        return null;
+      };
+      // 终点越界：从可见范围底边往上找；起点越界：从顶边往下找
+      let hit = null;
+      for (let i = 0; i < 24 && !hit; i++) {
+        const y = sIn ? cr.bottom - 4 - i * 8 : cr.top + 4 + i * 8;
+        if (y < cr.top || y > cr.bottom) break;
+        const c = caretAt(sIn ? cr.right - 24 : cr.left + 24, y);
+        const el = c && (c[0].nodeType === 1 ? c[0] : c[0].parentElement);
+        if (el && chat.contains(el) && el.closest('.mes_text')) hit = c;
+      }
+      if (!hit) return range;
+      const fixed = mainDoc.createRange();
+      if (sIn) { fixed.setStart(range.startContainer, range.startOffset); fixed.setEnd(hit[0], hit[1]); }
+      else { fixed.setStart(hit[0], hit[1]); fixed.setEnd(range.endContainer, range.endOffset); }
+      if (fixed.collapsed) return range;
+      sel.setBaseAndExtent(fixed.startContainer, fixed.startOffset, fixed.endContainer, fixed.endOffset);
+      return sel.rangeCount ? sel.getRangeAt(0) : fixed;
+    } catch (e) { return range; }
+  }
   function checkSelection() {
     if (settings.highlightDisabled) { hideBar(); return; }
     const sel = mainWin.getSelection();
     if (!sel || sel.rangeCount === 0 || sel.isCollapsed) { hideBar(); return; }
     let range;
     try { range = sel.getRangeAt(0); } catch { hideBar(); return; }
+    range = clampSelectionToChat(sel, range);
     if (!isInsideChat(range.startContainer) && !isInsideChat(range.endContainer)) {
       hideBar(); return;
     }
