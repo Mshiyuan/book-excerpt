@@ -52,6 +52,8 @@ $(() => {
     hlCustomStyles: [],            // 自定义划线样式：[{id, name, css}]，css 为声明列表
     hlStyleOrder: [],              // 划线样式的显示顺序（样式名数组）；空 = 内置在前、自定义按创建顺序
     hlStyleHidden: [],             // 在划线工具条中隐藏的样式名
+    maskStyleOrder: [],            // 打码形式的显示顺序；空 = 内置在前、自定义按创建顺序
+    maskStyleHidden: [],           // 在选择栏中隐藏的打码形式
     maskCustomText: '',            // 打码形式「文字」的默认替换内容（空：用户名→user，角色名→char）
     maskCssStyles: [],             // 自定义打码样式：[{id, name, char, css}]
     themeColor: '#95b6d6',         // 插件自身UI主题色（--be-accent），跟 underlineColor 解耦，默认值保持一致避免老用户升级视觉跳变
@@ -1554,12 +1556,20 @@ $(() => {
   function maskStyleOptions() {
     return [['block', '涂黑'], ['symbol', '符号'], ['custom', '自定义符号'], ['text', '文字']].concat(maskCssList().map(s => ['css-' + s.id, s.name || '自定义样式']));
   }
-  // 打码形式的效果示意（列表每行左侧）
+  // 全部打码形式，按 settings.maskStyleOrder 排序，带是否隐藏
+  function maskStyleAll() {
+    const all = maskStyleOptions().map(([key, name]) => ({ key, name, custom: key.startsWith('css-') }));
+    const order = Array.isArray(settings.maskStyleOrder) ? settings.maskStyleOrder : [];
+    const hidden = new Set(Array.isArray(settings.maskStyleHidden) ? settings.maskStyleHidden : []);
+    const rank = (k) => { const i = order.indexOf(k); return i < 0 ? 1e6 : i; };
+    return all.map((x, i) => ({ ...x, i, hidden: hidden.has(x.key) })).sort((a, b) => (rank(a.key) - rank(b.key)) || (a.i - b.i));
+  }
+  // 打码形式的效果示意（「整理」列表每行左侧）
   function maskSampleHtml(style) {
-    if (style === 'block') return '<span class="be-ios-blk"></span>';
+    if (style === 'block') return '<span class="be-opt-blk"></span>';
     if (style === 'symbol') return '●●●';
     if (style === 'custom') return escapeHtml((([...String(settings.maskCustomChar || '').trim()][0]) || '●').repeat(3));
-    if (style === 'text') return `<span class="be-ios-tx">${escapeHtml(String(settings.maskCustomText || '').trim() || 'user')}</span>`;
+    if (style === 'text') return `<span class="be-opt-tx">${escapeHtml(String(settings.maskCustomText || '').trim() || 'user')}</span>`;
     const d = maskCssList().find(s => 'css-' + s.id === style);
     if (!d) return '';
     const chars = [...String(d.char || '').trim()];
@@ -1567,10 +1577,11 @@ $(() => {
       ? `<span class="be-mask be-mask-css be-mkc-${d.id}">${escapeHtml(chars.length === 1 ? chars[0].repeat(3) : chars.join(''))}</span>`
       : `<span class="be-mask be-mask-css be-mask-cssbox be-mkc-${d.id}" style="width:2.4em"></span>`}</span>`;
   }
-  // 打码形式的选择列表。attr：行上的属性名（data-v / data-ms）；withDefault：最前面加「默认」一行
+  // 打码形式的选择按钮（横排，可左右滑动）。attr：按钮上的属性名（data-v / data-ms）；withDefault：最前面加「默认」。
+  // 隐藏的形式不列出，正在使用的那一种除外
   function maskStyleRows(cur, attr, withDefault) {
-    const row = (v, name, sample) => `<div class="be-ios-item ${cur === v ? 'active' : ''}" role="button" tabindex="0" ${attr}="${escapeHtml(v)}"><span class="be-ios-sample">${sample}</span><span class="be-ios-name">${escapeHtml(name)}</span><i class="fa-solid fa-check be-ios-check"></i></div>`;
-    return (withDefault ? row('', '默认', '') : '') + maskStyleOptions().map(([v, n]) => row(v, n, maskSampleHtml(v))).join('');
+    const opt = (v, name) => `<button type="button" class="be-radio-opt ${cur === v ? 'active' : ''}" ${attr}="${escapeHtml(v)}">${escapeHtml(name)}</button>`;
+    return (withDefault ? opt('', '默认') : '') + maskStyleAll().filter(x => !x.hidden || x.key === cur).map(x => opt(x.key, x.name)).join('');
   }
   function maskGlyph(name) {
     const ov = maskWordOverride(name);
@@ -1614,9 +1625,10 @@ $(() => {
       const ov = maskWordOverride(openWord);
       const cur = ov ? ov.style : '';
       menu = `<div class="be-mask-chip-menu" data-w="${escapeHtml(openWord)}">
-        <div class="be-ios-list" style="flex:1 1 100%;margin:0;">${maskStyleRows(cur, 'data-ms', true)}${extra.has(openWord) ? `<div class="be-ios-item be-ios-danger be-mask-chip-del" role="button" tabindex="0">不再打码该词</div>` : ''}</div>
+        <div class="be-radio-group be-radio-scroll" style="flex:1 1 100%;">${maskStyleRows(cur, 'data-ms', true)}</div>
         ${cur === 'custom' ? `<input type="text" class="be-mask-chip-char" maxlength="2" placeholder="符号" value="${escapeHtml((ov && ov.char) || '')}">` : ''}
         ${cur === 'text' ? `<input type="text" class="be-mask-chip-char be-mask-chip-text" maxlength="40" placeholder="替换为" value="${escapeHtml((ov && ov.char) || '')}">` : ''}
+        ${extra.has(openWord) ? `<button type="button" class="be-mini-btn be-mask-chip-del">不再打码该词</button>` : ''}
       </div>`;
     }
     return `<div class="be-mask-chips">${chips}</div>${menu}`;
@@ -2558,19 +2570,27 @@ $(() => {
   }
   // 工具条里显示的样式：未隐藏的，加上当前正在用的那一种（即使它被隐藏）
   function hlStyleShown(cur) { return hlStyleAll().filter(s => !s.hidden || s.key === cur); }
-  // 设置 → 划线 的样式列表。平时：点一行设为默认，自定义样式右侧有编辑；「排序与隐藏」时：上移、下移、显示 / 隐藏
-  let _hlManage = false;
+  // 「整理」列表的一行（与悬浮栏按钮列表同款）：拖动手柄、效果示意、名称；右侧为编辑、删除（仅自定义项）和显示 / 隐藏
+  let _hlManage = false, _mkManage = false;
+  function orgRowHtml(x, sample) {
+    return `<div class="be-tl-row ${x.hidden ? 'be-fb-off' : ''}" data-k="${escapeHtml(x.key)}"><div class="be-tl-track"><div class="be-tl-main">
+      <span class="be-tl-handle" title="拖动排序"><i class="fa-solid fa-bars"></i></span>
+      <span class="be-org-sample">${sample}</span>
+      <span class="be-tl-name"><span class="be-tl-name-txt">${escapeHtml(x.name)}</span></span>
+      <span class="be-tl-acts">
+        ${x.custom ? `<button type="button" class="be-tl-btn" data-org="edit" title="编辑"><i class="fa-solid fa-pen"></i></button><button type="button" class="be-tl-btn" data-org="del" title="删除"><i class="fa-solid fa-trash-can"></i></button>` : ''}
+        <button type="button" class="be-tl-btn" data-org="vis" title="${x.hidden ? '显示' : '隐藏'}"><i class="fa-solid ${x.hidden ? 'fa-eye-slash' : 'fa-eye'}"></i></button>
+      </span>
+    </div></div></div>`;
+  }
+  // 设置 → 划线 的样式。平时：横排按钮，点击设为默认；「整理」时：可拖动排序、隐藏、编辑、删除的列表
   function hlStyleRowsHtml() {
-    const all = hlStyleAll();
+    if (_hlManage) return hlStyleAll().map(x => orgRowHtml({ key: x.key, name: x.name, hidden: x.hidden, custom: !x.builtin }, hlSampleHtml(x.key, 'A'))).join('');
     const def = hlStyleOf(settings.highlightStyle || 'underline');
-    return all.map((s, i) => {
-      const head = `<span class="be-ios-sample">${hlSampleHtml(s.key, '示例')}</span>`;
-      if (_hlManage) return `<div class="be-ios-item ${s.hidden ? 'dim' : ''}" data-k="${escapeHtml(s.key)}">${head}<span class="be-ios-name">${escapeHtml(s.name)}</span>
-        <button type="button" class="be-ios-act" data-hls="up" title="上移" ${i === 0 ? 'disabled' : ''}><i class="fa-solid fa-chevron-up"></i></button>
-        <button type="button" class="be-ios-act" data-hls="down" title="下移" ${i === all.length - 1 ? 'disabled' : ''}><i class="fa-solid fa-chevron-down"></i></button>
-        <button type="button" class="be-ios-act" data-hls="vis" title="${s.hidden ? '显示' : '隐藏'}"><i class="fa-solid ${s.hidden ? 'fa-eye-slash' : 'fa-eye'}"></i></button></div>`;
-      return `<div class="be-ios-item ${def === s.key ? 'active' : ''} ${s.hidden ? 'dim' : ''}" role="button" tabindex="0" data-k="${escapeHtml(s.key)}">${head}<span class="be-ios-name">${escapeHtml(s.name)}${s.hidden ? '<small>已隐藏</small>' : ''}</span><i class="fa-solid fa-check be-ios-check"></i>${s.builtin ? '' : `<button type="button" class="be-ios-act" data-hls="edit" title="编辑"><i class="fa-solid fa-pen"></i></button>`}</div>`;
-    }).join('');
+    return hlStyleShown(def).map(x => `<button type="button" class="be-radio-opt ${def === x.key ? 'active' : ''}" data-k="${escapeHtml(x.key)}">${hlSampleHtml(x.key, 'A')}<span>${escapeHtml(x.name)}</span></button>`).join('');
+  }
+  function maskOrgRowsHtml() {
+    return maskStyleAll().map(x => orgRowHtml({ key: x.key, name: x.name, hidden: x.hidden, custom: x.custom }, maskSampleHtml(x.key))).join('');
   }
   function hlSampleHtml(key, txt) { return `<span class="be-hl-sample sample-${escapeHtml(key)}">${escapeHtml(txt || 'A')}</span>`; }
   // 划线样式名 → 实际使用的样式（自定义样式被删除后回退到下划线）
@@ -2800,7 +2820,7 @@ $(() => {
     }
     .be-hl-st {
       flex: 0 0 auto;                        /* 不随行宽收缩，保持圆形 */
-      width: 32px; height: 32px;
+      width: 30px; height: 30px; box-sizing: border-box;
       border-radius: 50%;
       background: rgba(255,255,255,0.08);
       border: 2px solid transparent;
@@ -2812,8 +2832,8 @@ $(() => {
     .be-hl-st.active { border-color: var(--be-accent); }
     /* 第二行分成样式区和颜色区，各自横向滑动；右侧还有内容时边缘渐隐 */
     .be-hl-sts, .be-hl-cols { display: flex; align-items: center; min-width: 0; padding: 3px 0; }
-    .be-hl-sts { flex: 0 0 auto; max-width: 172px; }
-    .be-hl-cols { flex: 0 1 auto; }
+    .be-hl-sts { flex: 0 1 auto; max-width: calc(50% - 9px); }
+    .be-hl-cols { flex: 1 1 0; }
     .be-hl-sts.more, .be-hl-cols.more {
       -webkit-mask-image: linear-gradient(to right, #000 calc(100% - 20px), transparent);
       mask-image: linear-gradient(to right, #000 calc(100% - 20px), transparent);
@@ -2896,9 +2916,9 @@ $(() => {
       flex: 0 0 auto;
     }
     .be-hl-col {
-      width: 22px; height: 22px;
+      width: 26px; height: 26px; box-sizing: border-box;   /* 与样式按钮同一中心间距（36px） */
       border-radius: 50%;
-      margin: 0 3px;
+      margin: 0 5px;
       border: 2px solid transparent;
       cursor: pointer;
       position: relative;
@@ -3118,7 +3138,8 @@ $(() => {
        否则翻到书摘面后手指一动就被浏览器当成滚动、取消卡片的指针事件，倾斜和高光断断续续。触摸滚动交给右侧滑动条 */
     .be-flip-scroll { max-height: min(52vh, 440px); overflow-y: auto; scrollbar-width: none; overscroll-behavior: contain; touch-action: none; }
     .be-flip-scroll::-webkit-scrollbar { display: none; }
-    .be-flip-txt .be-dr-quote { max-height: none; overflow: visible; }
+    .be-flip-txt .be-dr-quote, #be-daily-review .be-flip-txt .be-dr-quote { max-height: none; overflow: visible; }
+    .be-flip *, .be-flip { touch-action: none; }
     .be-flip-bar { position: absolute; top: 14px; bottom: 14px; right: 2px; width: 18px; display: none; justify-content: center; cursor: grab; touch-action: none; z-index: 2; }
     .be-flip-bar.show { display: flex; }
     .be-flip-bar::before { content: ''; position: absolute; top: 0; bottom: 0; width: 3px; border-radius: 2px; background: var(--bar); opacity: 0.18; }
@@ -3733,43 +3754,20 @@ $(() => {
     .be-form .be-text-in::placeholder { color: currentColor; opacity: 0.32; text-shadow: none; }
     .be-form .be-form-hint { margin: 6px 4px 0; }
     .be-form-pv {
-      margin-top: 6px; padding: 14px 12px; border-radius: 10px; text-align: center; font-size: 15px; line-height: 1.8;
+      margin-top: 6px; padding: 8px 12px; border-radius: 10px; text-align: center; font-size: 13px; line-height: 1.7;
       background: var(--be-panel-row-bg, rgba(127,127,127,0.14));
     }
-    /* iOS 分组列表：每项一行；可选的列表里，选中项右侧显示对勾 */
-    .be-ios-list { width: 100%; background: var(--be-panel-row-bg, rgba(127,127,127,0.12)); border-radius: 12px; overflow: hidden; margin: 4px 0 8px; }
-    .be-ios-list[hidden] { display: none; }
-    .be-ios-item {
-      position: relative; display: flex; align-items: center; gap: 10px;
-      width: 100%; min-height: 44px; padding: 6px 14px; box-sizing: border-box; margin: 0;
-      color: var(--be-panel-fg, inherit); font-size: 14px; text-align: left; cursor: pointer;
-      -webkit-tap-highlight-color: transparent; user-select: none; -webkit-user-select: none;
-    }
-    .be-ios-item + .be-ios-item::before { content: ''; position: absolute; top: 0; left: 14px; right: 0; height: 1px; background: currentColor; opacity: 0.08; }
-    .be-ios-item[role="button"]:active { background: rgba(127,127,127,0.12); }
-    .be-ios-sample { flex: 0 0 56px; min-width: 0; text-align: center; white-space: nowrap; font-size: 13px; line-height: 1.7; }
-    .be-ios-tx { display: block; overflow: hidden; text-overflow: ellipsis; }
-    .be-ios-item.be-ios-danger { color: #ff7b7b; justify-content: center; }
-    .be-ios-sample:empty { display: none; }
-    .be-ios-sample .be-hl-sample { color: inherit; width: auto; height: auto; padding: 0 2px; font-weight: 500; line-height: 1.7; font-size: 13px; }
-    .be-ios-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-    .be-ios-name small { margin-left: 8px; font-size: 11px; opacity: 0.55; }
-    .be-ios-check { flex: 0 0 auto; width: 16px; color: var(--be-accent); visibility: hidden; font-size: 13px; }
-    .be-ios-item.active .be-ios-check { visibility: visible; }
-    .be-ios-chev { flex: 0 0 auto; opacity: 0.35; font-size: 12px; }
-    .be-ios-act {
-      flex: 0 0 auto; width: 32px; height: 32px; min-width: 0; padding: 0; margin: 0;
-      border: 0 !important; border-radius: 50%; background: transparent !important; box-shadow: none !important;
-      color: inherit; opacity: 0.7; cursor: pointer; font-size: 13px;
-    }
-    .be-ios-act:disabled { opacity: 0.2; cursor: default; }
-    .be-ios-item.dim .be-ios-sample, .be-ios-item.dim .be-ios-name { opacity: 0.4; }
-    .be-ios-blk { display: inline-block; width: 2.4em; height: 1em; border-radius: 2px; background: currentColor; vertical-align: -0.12em; }
-    .be-sec-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
-    .be-sec-link {
-      background: none !important; border: 0 !important; box-shadow: none !important; padding: 4px 0; margin: 0; min-width: 0;
-      color: var(--be-accent); font-size: 13px; font-family: inherit; cursor: pointer;
-    }
+    /* 横向可滑动的分段按钮：选项多时保持一行，不折行 */
+    .be-radio-group.be-radio-scroll { width: 100%; box-sizing: border-box; overflow-x: auto; scrollbar-width: none; -webkit-overflow-scrolling: touch; }
+    .be-radio-scroll::-webkit-scrollbar { display: none; }
+    .be-radio-scroll .be-radio-opt { flex: 1 0 auto; display: inline-flex; align-items: center; justify-content: center; gap: 6px; white-space: nowrap; }
+    .be-radio-opt .be-hl-sample, .be-org-sample .be-hl-sample { color: inherit; font-size: 12px; font-weight: 500; }
+    /* 「整理」列表每行的效果示意 */
+    .be-org-sample { flex: 0 0 34px; margin-right: 8px; display: inline-flex; align-items: center; justify-content: center; font-size: 12px; line-height: 1; white-space: nowrap; }
+    .be-org-sample:empty { display: none; }
+    .be-opt-blk { display: inline-block; width: 2.2em; height: 1em; border-radius: 2px; background: currentColor; }
+    .be-opt-tx { max-width: 34px; overflow: hidden; text-overflow: ellipsis; }
+    .be-mask-chip-del { color: #ff9b9b; }
     #be-card .be-mask { cursor: pointer; }
     /* 打码词 chip（设置面板 / 编辑出处） */
     .be-mask-chips { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
@@ -4807,6 +4805,8 @@ $(() => {
       padding: 2px 6px; font-size: 12px; opacity: 0.6;
     }
     .be-tpl-custom-row button:hover, .be-font-custom-row button:hover { opacity: 1; color: #ff9b9b; }
+    .be-font-custom-row button[data-fedit] { font-size: 11px; }
+    .be-font-custom-row button[data-fedit]:hover { color: var(--be-panel-fg); }
     .be-tpl-drag-handle { cursor: grab; opacity: 0.35; padding: 0 4px; display: inline-flex; align-items: center; flex: 0 0 auto; }
     .be-tpl-drag-handle svg { width: 11px; height: 11px; fill: currentColor; }
     .be-tpl-custom-row.dragover { outline: 2px dashed var(--be-accent); outline-offset: -2px; }
@@ -4828,15 +4828,18 @@ $(() => {
       gap: 8px;
     }
     .be-font-card {
-      padding: 10px 6px;
+      height: 40px; box-sizing: border-box; padding: 0 6px; line-height: 37px;   /* 固定高度：各字体行高不同，不固定会参差 */
       background: var(--be-panel-row-bg);
       border-radius: 14px;
       border: 1.5px solid transparent;
       cursor: pointer; font-size: 13px;
       text-align: center;
+      white-space: nowrap; overflow: hidden;   /* 名称保持一行；超出时横向滚动，见 markFontMarquee */
       transition: background-color 0.16s ease, color 0.16s ease, border-color 0.16s ease, box-shadow 0.16s ease, opacity 0.16s ease, scale 0.1s ease;
       color: var(--be-panel-fg);
     }
+    .be-font-nm { display: inline-block; vertical-align: top; }
+    .be-font-card.be-font-long { text-align: left; }
     .be-font-card:hover { background: var(--be-panel-row-bg-hover); }
     .be-font-card.active {
       border-color: var(--be-accent);
@@ -5529,11 +5532,18 @@ $(() => {
       overflow: hidden;                      /* 列表里最多显示 3 行，超出以省略号结尾；可在列表内展开 */
     }
     .be-note-quote.open .be-note-qt { display: block; -webkit-line-clamp: unset; line-clamp: unset; overflow: visible; }
+    /* 「展开 / 收起」排在文字末尾：正文块右侧放一个与正文等高的浮动占位，把按钮顶到最后一行的行尾，文字绕开它 */
+    .be-note-quote { display: flex; }
+    .be-note-qt { flex: 1 1 auto; min-width: 0; }
+    .be-note-quote:not(.open) .be-note-qt::before { content: ''; float: right; width: 0; height: 100%; margin-bottom: -1.6em; }
     .be-note-fold {
-      display: inline-block; background: none; border: none; box-shadow: none;
-      padding: 4px 8px 4px 0; margin: 2px 0 0; min-width: 0;
-      font-size: 12px; line-height: 1.4; color: var(--be-accent); cursor: pointer;
+      background: none; border: none; box-shadow: none; margin: 0; min-width: 0;
+      font: inherit; font-size: 12px; color: var(--be-accent); cursor: pointer;
     }
+    .be-fold-open { float: right; clear: both; padding: 0 0 0 8px; height: 1.6em; line-height: 1.6em; }
+    .be-fold-close { display: none; padding: 0 0 0 8px; line-height: inherit; vertical-align: baseline; }
+    .be-note-quote.open .be-fold-open { display: none; }
+    .be-note-quote.open .be-fold-close { display: inline; }
     .be-note-fold[hidden] { display: none; }
     .be-note-quote.plain { border-left: none; padding-left: 0; }
     .be-para-gap { display: block; height: 0.7em; }
@@ -6242,7 +6252,8 @@ $(() => {
   // 取不到文字，结果落在别处（第一条消息的头像、背景层、顶部栏、输入栏），按文档顺序就连带选中了中间的全部消息。
   // 手指直接拖到顶部栏或输入栏上也是同样的结果；两种情况可以同时出现在选区的两端。
   // 判定（两端各自判断）：这一端不在任何消息正文里，并且它在聊天区之外或者在屏幕之外。
-  // 处理：上一次的这一端（_selGood 记着两端都在正文里的选区）已滑出屏幕时恢复它；否则，落在聊天区之外的，收回到可见范围边缘的那行文字
+  // 处理：上一次的这一端（_selGood 记着两端都在正文里的选区）已滑出屏幕时恢复它；否则，落在聊天区之外的，收回到可见范围边缘的那行文字。
+  // 修正只作用于插件自己记的范围（lastRange / lastText），屏幕上的选区保持浏览器给出的样子
   let _selGood = null;
   function clampSelectionToChat(sel, range) {
     try {
@@ -6295,8 +6306,9 @@ $(() => {
       const r = mainDoc.createRange();
       r.setStart(ns[0], ns[1]); r.setEnd(ne[0], ne[1]);
       if (r.collapsed) return range;
-      sel.setBaseAndExtent(ns[0], ns[1], ne[0], ne[1]);
-      return sel.rangeCount ? sel.getRangeAt(0) : r;
+      // 不改浏览器的真实选区（脚本一改，安卓会收起选区手柄）：只返回修正后的范围，书摘、划线、想法按它取字
+      if (inText(ns[0]) && inText(ne[0])) _selGood = { sc: ns[0], so: ns[1], ec: ne[0], eo: ne[1] };
+      return r;
     } catch (e) { return range; }
   }
   function checkSelection() {
@@ -8930,7 +8942,7 @@ $(() => {
             <div class="be-src-gbody">
               <div class="be-src-row">
                 <input type="checkbox" id="be-src-mask">
-                <label for="be-src-mask">正文打码（分享时隐去名字）</label>
+                <label for="be-src-mask">正文打码</label>
               </div>
               <div class="be-src-collapse" id="be-src-mask-wrap">
                 <div class="be-src-field">
@@ -8953,12 +8965,12 @@ $(() => {
                   <input type="text" id="be-src-mask-extra" placeholder="逗号分隔，如昵称、地名">
                 </div>
                 <div class="be-src-field">
-                  <label>打码的词（点一下单独设样式）</label>
+                  <label>打码词（点击可单独设置形式）</label>
                   <div class="be-mask-chip-box" id="be-src-mask-chips"></div>
                 </div>
                 <div class="be-src-field">
                   <label>默认打码形式</label>
-                  <div class="be-ios-list" id="be-src-mask-style"></div>
+                  <div class="be-radio-group be-radio-scroll" id="be-src-mask-style"></div>
                 </div>
                 <div class="be-src-field" id="be-src-mask-char-field">
                   <label>自定义符号</label>
@@ -9508,8 +9520,8 @@ $(() => {
     const run = () => {
       let pending = false;
       list.querySelectorAll('.be-note-quote:not([data-fm])').forEach(q => {
-        const t = q.firstElementChild, btn = q.nextElementSibling;
-        if (!t || !btn || !btn.classList.contains('be-note-fold')) { q.setAttribute('data-fm', '1'); return; }
+        const t = q.firstElementChild, btn = t && t.querySelector('.be-fold-open');
+        if (!t || !btn) { q.setAttribute('data-fm', '1'); return; }
         if (!t.clientHeight) { pending = true; return; }       // 面板还没显示出来，量不到高度，稍后再量
         q.setAttribute('data-fm', '1');
         if (q.classList.contains('open') || t.scrollHeight > t.clientHeight + 1) btn.hidden = false;
@@ -9537,8 +9549,8 @@ $(() => {
   // 列表内展开 / 收起。排版只切换一次；过程用位移和裁剪做（不触发逐帧重排）：
   // 卡片和引文用裁剪露出 / 收起内容，卡片内外位置会变的元素各自做位移
   function toggleNoteFold(btn) {
-    const q = btn.previousElementSibling;
-    const inner = q && q.firstElementChild;
+    const inner = btn.parentElement;
+    const q = inner && inner.parentElement;
     if (!q || !inner || q._beFolding) return;
     const id = btn.getAttribute('data-fold');
     const opening = !q.classList.contains('open');
@@ -9546,10 +9558,7 @@ $(() => {
     let reduce = false;
     try { reduce = mainWin.matchMedia('(prefers-reduced-motion: reduce)').matches; } catch (e) {}
     const setState = (open) => q.classList.toggle('open', open);
-    const commit = () => {
-      if (opening) _noteOpen.add(id); else _noteOpen.delete(id);
-      btn.textContent = opening ? '收起' : '展开';
-    };
+    const commit = () => { if (opening) _noteOpen.add(id); else _noteOpen.delete(id); };
     // 估算高度变化量：用来决定卡片后面要带上多少个元素
     let est = 0;
     if (opening) est = inner.scrollHeight - inner.clientHeight;
@@ -9593,29 +9602,16 @@ $(() => {
     if (!opening) setState(true);             // 收起：过程中保持展开时的排版，结束时一次切换
     q._beFolding = true;
     const anims = [];
-    let ghost = null, done = false;
+    let done = false;
     const finish = () => {
       if (done) return;
       done = true;
       q._beFolding = false;
       if (!opening) setState(false);
       anims.forEach(x => { try { x.cancel(); } catch (e) {} });
-      q.style.position = '';
-      inner.style.clipPath = ''; inner.style.webkitClipPath = '';
-      if (ghost) ghost.remove();
     };
-    // 前 3 行保持不动；3 行以下的内容用一份副本单独做透明度过渡
-    const clipTop = `inset(0 0 ${hF - hC}px 0)`, clipRest = `inset(${hC}px 0 0 0)`;
-    q.style.position = 'relative';
-    ghost = inner.cloneNode(true);
-    ghost.setAttribute('aria-hidden', 'true');
-    ghost.style.cssText = `position:absolute;left:${inner.offsetLeft}px;top:${inner.offsetTop}px;width:${inner.offsetWidth}px;margin:0;pointer-events:none;clip-path:${clipRest};-webkit-clip-path:${clipRest};opacity:${opening ? 0 : 1};`;
-    inner.style.clipPath = clipTop; inner.style.webkitClipPath = clipTop;
-    q.appendChild(ghost);
-    const fade = reduce ? { duration: 200, easing: 'ease-out', fill: 'both' }
-      : (opening ? { duration: 300, delay: 80, easing: 'ease-out', fill: 'both' } : { duration: 150, easing: 'ease-out', fill: 'both' });
-    try { anims.push(ghost.animate([{ opacity: opening ? 0 : 1 }, { opacity: opening ? 1 : 0 }], fade)); } catch (e) { ghost.style.opacity = opening ? 1 : 0; }
-    if (reduce) { setTimeout(finish, 210); return; }
+    // 过程中始终是展开时的排版（文字不重排），3 行以下的内容由裁剪露出 / 收起
+    if (reduce) { try { anims.push(q.animate([{ opacity: 0.4 }, { opacity: 1 }], { duration: 200, easing: 'ease-out' })); } catch (e) {} setTimeout(finish, 210); return; }
     const { ps, dur } = springFrames(opening ? 0.15 : 0, hF - hC);
     const k = (p) => opening ? 1 - p : p;     // 距「展开时的排版」还差多少（1 = 折叠的样子，0 = 展开的样子）
     const opt = { duration: dur, easing: 'linear', fill: 'forwards' };
@@ -11428,6 +11424,7 @@ $(() => {
             return `
               <div class="be-font-custom-row ${active?'active':''}" data-k="${fid}">
                 <span class="be-tpl-custom-name" style="font-family:${escapeHtml(f.fontFamily || 'inherit')};">${escapeHtml(f.name || '未命名')}</span>
+                <button data-fedit="${f.id}" title="重命名"><i class="fa-solid fa-pen"></i></button>
                 <button data-fdel="${f.id}" title="删除">×</button>
               </div>
             `;
@@ -11435,6 +11432,39 @@ $(() => {
         </div>
       </div>
     `;
+  }
+  // 字体名超出按钮宽度时横向滚动：停 1.5 秒，滚到末尾，停 1.5 秒，回到开头，循环
+  function markFontMarquee(root) {
+    let reduce = false;
+    try { reduce = mainWin.matchMedia('(prefers-reduced-motion: reduce)').matches; } catch (e) {}
+    root.querySelectorAll('.be-font-card .be-font-nm').forEach(nm => {
+      const card = nm.parentElement;
+      if (nm._beMq) { try { nm._beMq.cancel(); } catch (e) {} nm._beMq = null; }
+      card.classList.remove('be-font-long');
+      const cs = mainWin.getComputedStyle(card);
+      const d = nm.offsetWidth - (card.clientWidth - parseFloat(cs.paddingLeft) - parseFloat(cs.paddingRight));
+      if (!(d > 1)) return;
+      card.classList.add('be-font-long');
+      if (reduce || typeof nm.animate !== 'function') return;
+      const move = Math.max(800, d / 28 * 1000), total = 3000 + move * 2;
+      const to = `translateX(${-Math.ceil(d)}px)`;
+      nm._beMq = nm.animate([
+        { transform: 'translateX(0)', offset: 0 }, { transform: 'translateX(0)', offset: 1500 / total },
+        { transform: to, offset: (1500 + move) / total }, { transform: to, offset: (3000 + move) / total },
+        { transform: 'translateX(0)', offset: 1 },
+      ], { duration: total, iterations: Infinity, easing: 'linear' });
+    });
+  }
+  async function renameCustomFont(fid) {
+    const f = (settings.customFonts || []).find(x => x.id === fid);
+    if (!f) return;
+    const r = await beForm({ title: '重命名字体', fields: [{ key: 'name', label: '名称', value: f.name || '', max: 30 }] });
+    if (!r.ok) return;
+    const name = String(r.values.name || '').trim();
+    if (!name) { toast('请输入字体名称', 'info'); return; }
+    f.name = name;
+    saveSettings(settings);
+    renderSettings();
   }
   function deleteCustomFont(fid) {
     const list = (settings.customFonts || []).filter(f => f.id !== fid);
@@ -12943,7 +12973,7 @@ $(() => {
           ${fontEntries().map(e => {
             const safeCss = fontCssOf(e);
             return `<div class="be-font-card ${settings.font === e.k ? 'active' : ''}" data-k="${escapeHtml(e.k)}"${_fontOrganize ? ` data-drag="${escapeHtml(e.k)}"` : ''}
-                 style="${safeCss ? `font-family:${escapeHtml(safeCss)};` : ''}">${escapeHtml(e.name)}</div>`;
+                 style="${safeCss ? `font-family:${escapeHtml(safeCss)};` : ''}"><span class="be-font-nm">${escapeHtml(e.name)}</span></div>`;
           }).join('')}
           ${_fontOrganize ? '' : '<div class="be-font-card be-tpl-import" id="be-font-import">+ 导入字体</div>'}
         </div>
@@ -13080,7 +13110,7 @@ $(() => {
       <div class="be-sec">
         <h4>打码</h4>
         <div class="be-row">
-          <label style="flex:1;">正文打码（分享时隐去名字）</label>
+          <label style="flex:1;">正文打码</label>
           ${toggleHtml('be-mask-on', !!settings.maskOn)}
         </div>
         <div id="be-mask-opts" ${settings.maskOn ? '' : 'hidden'}>
@@ -13100,12 +13130,16 @@ $(() => {
             <label>额外打码词</label>
             ${textInput('be-mask-extra', settings.maskExtra, '逗号分隔，如昵称、地名')}
             <div class="be-mask-chip-box" id="be-mask-chips"></div>
-            ${hint('点击词可单独设置打码样式。在书摘预览中选中文字后点「打码」也可添加。')}
+            ${hint('点击词可单独设置打码形式。在书摘预览中选中文字后点击「打码」也可添加。')}
           </div>
           <div class="be-row">
             <label style="flex:1;">打码形式</label>
+            <button type="button" class="be-mini-btn ${_mkManage ? 'active' : ''}" id="be-mks-manage">${_mkManage ? '完成' : '整理'}</button>
           </div>
-          <div class="be-ios-list" id="be-mask-style-group">${maskStyleRows(maskStyleValid(settings.maskStyle) ? settings.maskStyle : 'block', 'data-v', false)}</div>
+          ${_mkManage
+            ? `<div class="be-tl-list be-fb-list" id="be-mks-list">${maskOrgRowsHtml()}</div>
+          ${hint('拖动手柄调整顺序。隐藏的形式不列入选择栏，正在使用的除外。内置形式不可删除。')}`
+            : `<div class="be-radio-group be-radio-scroll" id="be-mask-style-group">${maskStyleRows(maskStyleValid(settings.maskStyle) ? settings.maskStyle : 'block', 'data-v', false)}</div>`}
           <div class="be-row be-row-stack" id="be-mask-char-row" ${settings.maskStyle === 'custom' ? '' : 'hidden'}>
             ${textInput('be-mask-char-in', settings.maskCustomChar, '例如 ✕ ※ ＊ ▩')}
           </div>
@@ -13113,12 +13147,8 @@ $(() => {
             ${textInput('be-mask-text-in', settings.maskCustomText, '替换为的文字。留空时：用户名替换为 user，角色名替换为 char')}
             ${hint('「文字」形式把整个词替换为指定文字。点击上方的词可为每个词单独填写替换内容。')}
           </div>
-          <div class="be-subh">自定义打码样式</div>
-          <div class="be-ios-list" id="be-mkc-list" ${maskCssList().length ? '' : 'hidden'}>
-            ${maskCssList().map(s => `<div class="be-ios-item" role="button" tabindex="0" data-snip-edit="${escapeHtml(s.id)}"><span class="be-ios-sample">${maskSampleHtml('css-' + s.id)}</span><span class="be-ios-name">${escapeHtml(s.name || '未命名')}</span><i class="fa-solid fa-chevron-right be-ios-chev"></i></div>`).join('')}
-          </div>
           <div class="be-row"><button class="be-btn" id="be-mkc-add">新建样式</button></div>
-          ${hint('以字符和 CSS 声明定义打码外观。保存后列入上方的打码形式。点击一行可编辑。')}
+          ${hint('以字符和 CSS 声明定义打码外观，保存后列入打码形式。在「整理」中可排序、隐藏、编辑、删除。')}
         </div>
       </div>
       ` : ''}
@@ -13135,19 +13165,24 @@ $(() => {
           <label style="flex:1;">两点选线</label>
           ${toggleHtml('be-pick-enabled', settings.pickEnabled !== false)}
         </div>
-        ${hint('浮动栏增加“设为开头/设为结尾”，用于选取长句。')}
+        ${hint('浮动栏增加「设为开头」「设为结尾」，用于选取长句。')}
       </div>
 
       <div class="be-sec">
-        <div class="be-sec-head"><h4>默认样式</h4><button type="button" class="be-sec-link" id="be-hls-manage">${_hlManage ? '完成' : '排序与隐藏'}</button></div>
-        <div class="be-ios-list" id="be-hls-list">${hlStyleRowsHtml()}</div>
+        <div class="be-sec-head">
+          <h4>默认样式</h4>
+          <span class="be-sec-head-btns">
+            <button type="button" class="be-mini-btn ${_hlManage ? 'active' : ''}" id="be-hls-manage">${_hlManage ? '完成' : '整理'}</button>
+          </span>
+        </div>
+        <div class="${_hlManage ? 'be-tl-list be-fb-list' : 'be-radio-group be-radio-scroll'}" id="be-hls-list">${hlStyleRowsHtml()}</div>
         <div class="be-row" style="gap:8px;flex-wrap:wrap;">
           <button class="be-btn" id="be-hlc-add">新建样式</button>
           <button class="be-btn" id="be-hlc-import">导入</button>
           <button class="be-btn" id="be-hlc-export">导出</button>
         </div>
-        ${hint(_hlManage ? '调整样式在划线工具条中的顺序。隐藏的样式不列入工具条，已有划线不受影响。'
-                         : '点击一行，将其设为新建划线的默认样式。自定义样式以 CSS 声明定义，可导入、导出。')}
+        ${hint(_hlManage ? '拖动手柄调整样式在划线工具条中的顺序。隐藏的样式不列入工具条，已有划线不受影响。内置样式不可删除。'
+                         : '点击样式，将其设为新建划线的默认样式。自定义样式以 CSS 声明定义，可导入、导出。')}
         <div class="be-row">
           <label style="flex:1;">下划线颜色</label>
           <input type="color" id="be-color-underline" value="${escapeHtml(settings.underlineColor || '#c9a76a')}">
@@ -13443,7 +13478,11 @@ $(() => {
       saveSettings(settings);
       if (mainDoc.getElementById('be-card')) renderCard(lastText);
     });
-    if (body.querySelector('.be-font-card')) loadFontStylesheets(true);   // 字体列表可见：全部挂上，切换不用等
+    if (body.querySelector('.be-font-card')) {
+      loadFontStylesheets(true);   // 字体列表可见：全部挂上，切换不用等
+      markFontMarquee(body);
+      setTimeout(() => { if (body.isConnected) markFontMarquee(body); }, 1200);   // 字体文件加载后宽度会变，再量一次
+    }
     body.querySelectorAll('.be-font-card').forEach(el => {
       if (el.id === 'be-font-import') return;
       el.addEventListener('click', () => {
@@ -13466,13 +13505,16 @@ $(() => {
     });
     body.querySelectorAll('.be-font-custom-row').forEach(row => {
       row.addEventListener('click', e => {
-        if (e.target.closest('button[data-fdel]')) return;
+        if (e.target.closest('button[data-fdel], button[data-fedit]')) return;
         settings.font = row.getAttribute('data-k');
         saveSettings(settings);
         injectCustomFontStyles();
         renderSettings();
         if (mainDoc.getElementById('be-card')) renderCard(lastText);
       });
+    });
+    body.querySelectorAll('.be-font-custom-row button[data-fedit]').forEach(b => {
+      b.addEventListener('click', e => { e.stopPropagation(); renameCustomFont(b.getAttribute('data-fedit')); });
     });
     body.querySelectorAll('.be-font-custom-row button[data-fdel]').forEach(b => {
       b.addEventListener('click', async e => {
@@ -13491,35 +13533,47 @@ $(() => {
     });
     body.querySelector('#be-hlc-add')?.addEventListener('click', async () => { if (await editStyleSnippet('hl')) renderSettings(); });
     body.querySelector('#be-hls-manage')?.addEventListener('click', () => { _hlManage = !_hlManage; renderSettings(); });
-    body.querySelector('#be-hls-list')?.addEventListener('click', async (e) => {
-      const row = e.target.closest('[data-k]');
-      if (!row) return;
-      const k = row.getAttribute('data-k');
-      const actEl = e.target.closest('[data-hls]');
-      const act = actEl ? actEl.getAttribute('data-hls') : '';
-      if (act === 'edit') { if (await editStyleSnippet('hl', k.replace(/^custom-/, ''))) renderSettings(); return; }
-      if (act === 'up' || act === 'down') {
-        const keys = hlStyleAll().map(s => s.key), i = keys.indexOf(k), j = i + (act === 'up' ? -1 : 1);
-        if (i < 0 || j < 0 || j >= keys.length) return;
-        [keys[i], keys[j]] = [keys[j], keys[i]];
-        settings.hlStyleOrder = keys; saveSettings(settings); renderSettings();
-        return;
-      }
-      if (act === 'vis') {
-        const hid = new Set(Array.isArray(settings.hlStyleHidden) ? settings.hlStyleHidden : []);
-        if (hid.has(k)) hid.delete(k);
-        else {
-          if (hlStyleAll().filter(s => !s.hidden).length <= 1) { toast('至少保留一种显示的样式', 'info'); return; }
-          hid.add(k);
-        }
-        settings.hlStyleHidden = [...hid]; saveSettings(settings); renderSettings();
-        return;
-      }
-      if (_hlManage) return;
-      settings.highlightStyle = k;
+    body.querySelector('#be-mks-manage')?.addEventListener('click', () => { _mkManage = !_mkManage; renderSettings(); });
+    body.querySelector('#be-hls-list.be-radio-group')?.addEventListener('click', (e) => {
+      const b = e.target.closest('[data-k]');
+      if (!b) return;
+      settings.highlightStyle = b.getAttribute('data-k');
       saveSettings(settings);
-      body.querySelectorAll('#be-hls-list .be-ios-item').forEach(r => r.classList.toggle('active', r === row));
+      body.querySelectorAll('#be-hls-list [data-k]').forEach(x => x.classList.toggle('active', x === b));
     });
+    // 「整理」列表：拖动排序、显示 / 隐藏、编辑、删除（划线样式与打码形式共用）
+    const bindOrgList = (sel, kind) => {
+      const list = body.querySelector(sel);
+      if (!list || !list.classList.contains('be-tl-list')) return;
+      const isHl = kind === 'hl';
+      const orderKey = isHl ? 'hlStyleOrder' : 'maskStyleOrder', hidKey = isHl ? 'hlStyleHidden' : 'maskStyleHidden';
+      const after = () => { renderSettings(); if (!isHl) refreshCard(); };
+      bindRowDrag(list.parentElement, sel, () => {
+        settings[orderKey] = Array.from(list.querySelectorAll('.be-tl-row')).map(r => r.getAttribute('data-k'));
+        saveSettings(settings);
+      });
+      list.addEventListener('click', async (e) => {
+        const b = e.target.closest('[data-org]'), row = e.target.closest('.be-tl-row');
+        if (!b || !row) return;
+        const k = row.getAttribute('data-k'), act = b.getAttribute('data-org');
+        const id = k.replace(isHl ? /^custom-/ : /^css-/, '');
+        if (act === 'edit') { if (await editStyleSnippet(kind, id)) after(); return; }
+        if (act === 'del') { if (await deleteStyleSnippet(kind, id)) after(); return; }
+        if (act === 'vis') {
+          const hid = new Set(Array.isArray(settings[hidKey]) ? settings[hidKey] : []);
+          if (hid.has(k)) hid.delete(k);
+          else {
+            if ((isHl ? hlStyleAll() : maskStyleAll()).filter(x => !x.hidden).length <= 1) { toast(isHl ? '至少保留一种显示的样式' : '至少保留一种显示的打码形式', 'info'); return; }
+            hid.add(k);
+          }
+          settings[hidKey] = [...hid];
+          saveSettings(settings);
+          after();
+        }
+      });
+    };
+    bindOrgList('#be-hls-list', 'hl');
+    bindOrgList('#be-mks-list', 'mask');
     body.querySelector('#be-hlc-export')?.addEventListener('click', () => {
       const list = hlCustomList();
       if (!list.length) { toast('没有可导出的自定义样式', 'info'); return; }
@@ -13547,7 +13601,6 @@ $(() => {
       toast(n ? `已导入 ${n} 个样式` : '文件中没有新的样式', n ? 'success' : 'info');
     });
     body.querySelector('#be-mkc-add')?.addEventListener('click', async () => { if (await editStyleSnippet('mask')) { renderSettings(); refreshCard(); } });
-    body.querySelectorAll('#be-mkc-list [data-snip-edit]').forEach(b => b.addEventListener('click', async () => { if (await editStyleSnippet('mask', b.getAttribute('data-snip-edit'))) { renderSettings(); refreshCard(); } }));
     body.querySelector('#be-mask-text-in')?.addEventListener('input', e => {
       settings.maskCustomText = e.target.value;
       saveSettings(settings);
@@ -14206,8 +14259,7 @@ $(() => {
               <div class="be-note-body">
                 ${it.merged ? `<div class="be-note-merged-tag">合并 · ${it.mergedCount || ''} 段</div>` : ''}
                 ${ths.length ? `<div class="be-note-thought-text">${escapeHtml(ths[0].text)}</div>` : ''}
-                <div class="be-note-quote ${ths.length ? '' : 'plain'} ${_noteOpen.has(it.id) ? 'open' : ''}"><div class="be-note-qt">${escapeHtml(noteParas(it.text).join('\n'))}</div></div>
-                <button class="be-note-fold" type="button" data-fold="${it.id}" hidden>${_noteOpen.has(it.id) ? '收起' : '展开'}</button>
+                <div class="be-note-quote ${ths.length ? '' : 'plain'} ${_noteOpen.has(it.id) ? 'open' : ''}"><div class="be-note-qt"><button class="be-note-fold be-fold-open" type="button" data-fold="${it.id}" hidden>展开</button>${escapeHtml(noteParas(it.text).join('\n'))}<button class="be-note-fold be-fold-close" type="button" data-fold="${it.id}">收起</button></div></div>
                 ${ths.length > 1 ? `<div class="be-note-more">+${ths.length - 1} 条想法</div>` : ''}
                 <div class="be-note-foot">
                   <span class="be-note-time">${formatDateTime(it.ts)}${noteLocationText(it, false) ? ' · ' + escapeHtml(noteLocationText(it, false)) : ''}</span>
@@ -17864,19 +17916,13 @@ $(() => {
     // 预览：按当前填写的内容即时显示效果
     const preview = (v) => {
       const css = escapeHtml(cssDecls(v.css));
-      if (isHl) return `示例<span style="--be-line: var(--be-accent); ${css}">划线文字</span>示例`;
+      if (isHl) return `<span style="--be-line: var(--be-accent); ${css}">示例文字</span>`;
       const chars = [...String(v.char || '').trim()];
       return `示例<span style="${chars.length ? '' : 'display:inline-block;width:2em;height:1em;vertical-align:-0.12em;'}${css}">${escapeHtml(chars.length === 1 ? chars[0].repeat(2) : chars.join(''))}</span>示例`;
     };
     const r = await beForm({ title: (cur ? '编辑' : '新建') + (isHl ? '划线样式' : '打码样式'), fields, delText: cur ? '删除' : '', preview });
-    if (r.del && cur) {
-      if (!(await beConfirm({ text: `删除样式「${cur.name || '未命名'}」？${isHl ? '使用该样式的划线将显示为下划线。' : '使用该样式的打码词将改用默认打码形式。'}`, okText: '删除' })).ok) return false;
-      settings[key] = list.filter(s => s !== cur);
-      if (isHl) {
-        if (settings.highlightStyle === 'custom-' + cur.id) settings.highlightStyle = 'underline';
-        if (settings.lastStyle === 'custom-' + cur.id) settings.lastStyle = '';
-      } else if (settings.maskStyle === 'css-' + cur.id) settings.maskStyle = 'block';
-    } else if (r.ok) {
+    if (r.del && cur) return deleteStyleSnippet(kind, cur.id);
+    if (r.ok) {
       const name = String(r.values.name || '').trim();
       if (!name) { toast('请输入样式名称', 'info'); return false; }
       const item = { id: cur ? cur.id : 's' + Date.now().toString(36), name, css: cssDecls(r.values.css) };
@@ -17885,7 +17931,26 @@ $(() => {
     } else return false;
     saveSettings(settings);
     injectCustomTemplateStyles();
-    if (isHl && r.del && cur) {
+    return true;
+  }
+  // 删除一条自定义样式（先确认）。返回是否已删除
+  async function deleteStyleSnippet(kind, id) {
+    const isHl = kind === 'hl';
+    const key = isHl ? 'hlCustomStyles' : 'maskCssStyles';
+    const list = Array.isArray(settings[key]) ? settings[key] : [];
+    const cur = list.find(x => x && x.id === id);
+    if (!cur) return false;
+    if (!(await beConfirm({ text: `删除样式「${cur.name || '未命名'}」？${isHl ? '使用该样式的划线将显示为下划线。' : '使用该样式的打码词将改用默认打码形式。'}`, okText: '删除' })).ok) return false;
+    settings[key] = list.filter(x => x !== cur);
+    const k = (isHl ? 'custom-' : 'css-') + cur.id;
+    [isHl ? 'hlStyleOrder' : 'maskStyleOrder', isHl ? 'hlStyleHidden' : 'maskStyleHidden'].forEach(n => { if (Array.isArray(settings[n])) settings[n] = settings[n].filter(v => v !== k); });
+    if (isHl) {
+      if (settings.highlightStyle === k) settings.highlightStyle = 'underline';
+      if (settings.lastStyle === k) settings.lastStyle = '';
+    } else if (settings.maskStyle === k) settings.maskStyle = 'block';
+    saveSettings(settings);
+    injectCustomTemplateStyles();
+    if (isHl) {
       try { queryAllHighlightSpans(`.be-highlight.style-custom-${cur.id}`).forEach(sp => { sp.classList.remove('style-custom-' + cur.id); sp.classList.add('style-underline'); }); } catch (e) {}
     }
     return true;
