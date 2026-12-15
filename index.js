@@ -4974,15 +4974,43 @@ $(() => {
     .be-char-card .be-char-meta { font-size: 11px; opacity: 0.65; margin-top: 2px; color: var(--be-panel-sub); }
 
     /* ===== 角色笔记面板（仿微信阅读） ===== */
-    .be-char-head {
-      display: flex; align-items: center; gap: 8px;
-      margin-bottom: 4px;
+    .be-char-hero {
+      display: flex; align-items: center; gap: 12px;
+      margin: 2px 0 14px;
     }
+    .be-char-hero-avatar {
+      width: 56px; height: 56px; border-radius: 10px;
+      background-size: cover; background-position: center;
+      background-color: var(--be-panel-row-bg);
+      flex: 0 0 auto;
+      display: flex; align-items: center; justify-content: center;
+      font-size: 22px; font-weight: 600; color: var(--be-panel-sub);
+    }
+    .be-char-hero-text { flex: 1; min-width: 0; }
     .be-char-title {
-      flex: 1; font-size: 17px; font-weight: 600;
-      letter-spacing: 0.04em;
+      font-size: 17px; font-weight: 600;
+      letter-spacing: 0.04em; line-height: 1.35;
+      overflow-wrap: anywhere;
       color: var(--be-panel-fg);
     }
+    .be-char-hero .be-char-stats { margin: 3px 0 0; }
+    /* 笔记本总览 ↔ 角色页的条目放大转场：临时图层，转场结束即移除 */
+    .be-ct-layer {
+      position: absolute; left: 0; top: 0; width: 100%; height: 100%;
+      display: flex; flex-direction: column;
+      pointer-events: none;
+    }
+    .be-ct-tint {
+      position: absolute; left: 0; top: 0; width: 100%; height: 100%;
+      background: var(--be-panel-row-bg);
+      pointer-events: none; z-index: -1;
+    }
+    .be-char-card.be-ct-ghost {
+      position: absolute; margin: 0; box-sizing: border-box;
+      background: transparent; transition: none; pointer-events: none;
+    }
+    .be-ct-ghost .be-char-avatar, .be-ct-ghost .be-char-name { visibility: hidden; }
+    #be-panel.be-ct-hide > :not(.be-ct-layer):not(.be-ct-tint):not(.be-ct-ghost) { visibility: hidden; }
     .be-filter-btn {
       background: transparent;
       border: 1px solid var(--be-panel-input-border);
@@ -5389,8 +5417,8 @@ $(() => {
     #be-float-bar.show, #be-card-hl-bar.show, #be-hl-bar.show, #be-card-hl-pop.show { animation: be-pop-in-t var(--be-enter-dur) var(--be-enter-ease); transform-origin: 50% 0; }
     #be-slot-chooser.show, .be-lay-menu:not([hidden]), #be-cpick { animation: be-pop-in var(--be-enter-dur) var(--be-enter-ease); transform-origin: 50% 0; }
     /* 打开：对话框遮罩淡入，框体弹入 */
-    .be-import-tpl-mask.open, #be-thought-mask.open, #be-source-mask.open, .be-lay-ask { animation: be-dim-in 0.2s var(--be-out); }
-    .be-import-tpl-mask.open > .be-import-tpl-box, #be-thought-mask.open #be-thought-box, #be-source-mask.open #be-source-box, .be-lay-askbox { animation: be-box-in var(--be-enter-dur) var(--be-enter-ease); }
+    .be-import-tpl-mask.open, #be-thought-mask.open, #be-source-mask.open, #be-viewer-mask.open, .be-lay-ask { animation: be-dim-in 0.2s var(--be-out); }
+    .be-import-tpl-mask.open > .be-import-tpl-box, #be-thought-mask.open #be-thought-box, #be-source-mask.open #be-source-box, #be-viewer-mask.open #be-viewer, .be-lay-askbox { animation: be-box-in var(--be-enter-dur) var(--be-enter-ease); }
     /* 书摘弹窗的遮罩带背景模糊：不做淡入淡出（Chromium 在透明度动画期间会丢掉模糊、结束再补上；
        从笔记查看器进来时，查看器的暗色遮罩瞬间消失、这层再从透明淡入，中间会先亮一下）。只让弹窗本身弹入。 */
     #be-mask.open #be-modal { animation: be-box-in var(--be-enter-dur) var(--be-enter-ease); }
@@ -14105,11 +14133,213 @@ $(() => {
     }).join('');
     list.querySelectorAll('.be-char-card').forEach(card => {
       card.addEventListener('click', () => {
+        if (_charTrans) return;
         currentCharKey = card.getAttribute('data-key');
-        panelView = 'char';
-        renderPanel();
+        charTransition(true, card);
       });
     });
+  }
+
+  // ===== 笔记本总览 ↔ 角色页：条目放大转场 =====
+  // 被点的条目从原位展开成整页，其余内容被它的上下边缘推出并淡出；头像和名字连续移到页面顶部，
+  // 笔记依次上浮淡入。只动 transform / clip-path / opacity，不逐帧排版。返回时反向；进行中点返回则原路退回。
+  let _listScrollTop = 0;     // 进入角色页前总览列表的滚动位置，返回时还原
+  let _charTrans = null;      // 进行中的转场
+  const _springCache = {};
+  // 按刚度 / 阻尼（质量 1，欠阻尼）采样出 linear() 曲线和时长
+  function springEase(k, c) {
+    const key = k + '/' + c;
+    if (_springCache[key]) return _springCache[key];
+    const w0 = Math.sqrt(k), z = c / (2 * Math.sqrt(k));
+    const wd = w0 * Math.sqrt(Math.max(1e-6, 1 - z * z));
+    const dur = Math.min(1.2, 6.9 / (z * w0));
+    const N = 40, pts = [];
+    for (let i = 0; i <= N; i++) {
+      const t = dur * i / N;
+      const x = 1 - Math.exp(-z * w0 * t) * (Math.cos(wd * t) + (z * w0 / wd) * Math.sin(wd * t));
+      pts.push(i === N ? 1 : +x.toFixed(4));
+    }
+    return (_springCache[key] = { easing: `linear(${pts.join(', ')})`, dur: Math.round(dur * 1000) });
+  }
+  // 元素相对面板内容区左上角的位置（酒馆给页面加了缩放时按比例换算）
+  function ctRect(panel, el) {
+    const pr = panel.getBoundingClientRect();
+    const s = (pr.width / panel.offsetWidth) || 1;
+    const r = el.getBoundingClientRect();
+    return { x: (r.left - pr.left) / s - panel.clientLeft, y: (r.top - pr.top) / s - panel.clientTop, w: r.width / s, h: r.height / s };
+  }
+  const CT_TEMP = ['be-ct-layer', 'be-ct-tint', 'be-ct-ghost'];
+  const ctIsTemp = el => CT_TEMP.some(c => el.classList.contains(c));
+  // 面板当前内容的画面副本（去掉 id，不接收点击）
+  function ctSnapshot(panel) {
+    const layer = mainDoc.createElement('div');
+    layer.className = 'be-ct-layer';
+    layer._scrolls = [];
+    Array.from(panel.children).forEach(ch => {
+      if (ctIsTemp(ch)) return;
+      const c = ch.cloneNode(true);
+      if (ch.classList.contains('be-p-body')) layer._scrolls.push([c, ch.scrollTop]);
+      layer.appendChild(c);
+    });
+    layer.querySelectorAll('[id]').forEach(n => n.removeAttribute('id'));
+    return layer;
+  }
+  function ctAttach(panel, layer) {
+    panel.appendChild(layer);
+    layer._scrolls.forEach(([c, top]) => { c.style.overflow = 'hidden'; c.scrollTop = top; });
+  }
+  function charTransition(toChar, card0) {
+    const panel = mainDoc.getElementById('be-panel');
+    const showList = () => {
+      panelView = 'notes'; renderPanel();
+      const b = mainDoc.getElementById('be-p-body');
+      if (b) b.scrollTop = _listScrollTop;
+    };
+    const showChar = () => { panelView = 'char'; renderPanel(); };
+    if (_charTrans) { if (_charTrans.toChar !== toChar) _charTrans.flip(); return; }
+    let reduce = false; try { reduce = mainWin.matchMedia('(prefers-reduced-motion: reduce)').matches; } catch (e) {}
+    if (!panel || reduce || typeof panel.animate !== 'function') {
+      if (toChar) { const b = mainDoc.getElementById('be-p-body'); _listScrollTop = b ? b.scrollTop : 0; showChar(); } else showList();
+      return;
+    }
+    const cs = el => mainWin.getComputedStyle(el);
+    const measureCard = card => {
+      const av = card.querySelector('.be-char-avatar'), nm = card.querySelector('.be-char-name');
+      return { c: ctRect(panel, card), a: ctRect(panel, av), n: ctRect(panel, nm),
+        fs: parseFloat(cs(nm).fontSize) || 14, ar: parseFloat(cs(av).borderTopLeftRadius) || 0, cr: parseFloat(cs(card).borderTopLeftRadius) || 0 };
+    };
+    const measureHero = root => {
+      const av = root.querySelector('.be-char-hero-avatar'), nm = root.querySelector('.be-char-title');
+      if (!av || !nm) return null;
+      return { a: ctRect(panel, av), n: ctRect(panel, nm), fs: parseFloat(cs(nm).fontSize) || 17, ar: parseFloat(cs(av).borderTopLeftRadius) || 0 };
+    };
+    const mkGhost = card => { const g = card.cloneNode(true); g.classList.add('be-ct-ghost'); return g; };
+
+    // 1. 量位置、留画面副本、把真实内容换成目标界面
+    let L, H, ghost, listA, listB, charLayer = null;
+    if (toChar) {
+      const body = mainDoc.getElementById('be-p-body');
+      _listScrollTop = body ? body.scrollTop : 0;
+      L = measureCard(card0);
+      ghost = mkGhost(card0);
+      listA = ctSnapshot(panel); listB = ctSnapshot(panel);
+      showChar();
+      H = panelView === 'char' ? measureHero(panel) : null;
+      if (!H) return;
+    } else {
+      H = measureHero(panel);
+      charLayer = H ? ctSnapshot(panel) : null;
+      showList();
+      const card = H && Array.from(panel.querySelectorAll('.be-char-card')).find(c => c.getAttribute('data-key') === currentCharKey);
+      if (!card) return;
+      L = measureCard(card);
+      ghost = mkGhost(card);
+      listA = ctSnapshot(panel); listB = ctSnapshot(panel);
+    }
+    const W = panel.clientWidth, PH = panel.clientHeight, c = L.c;
+    const realKids = Array.from(panel.children).filter(el => !ctIsTemp(el));
+    const tint = mainDoc.createElement('div');
+    tint.className = 'be-ct-tint';
+    listA.style.clipPath = `inset(0px 0px ${PH - c.y}px 0px)`;
+    listB.style.clipPath = `inset(${c.y + c.h}px 0px 0px 0px)`;
+    Object.assign(ghost.style, { left: c.x + 'px', top: c.y + 'px', width: c.w + 'px', height: c.h + 'px' });
+    panel.appendChild(tint);
+    if (charLayer) ctAttach(panel, charLayer);
+    ctAttach(panel, listA); ctAttach(panel, listB);
+    panel.appendChild(ghost);
+    if (!toChar) panel.classList.add('be-ct-hide');
+    markTypoDragging(900);
+
+    // 2. 动画。每一项都写成「总览状态 → 角色页状态」，返回时两端对调
+    const A = springEase(224, 23.3), B = springEase(172, 20.5);
+    const anims = [];
+    const an = (el, atList, atChar, o) => {
+      const frames = toChar ? [atList, atChar] : [atChar, atList];
+      const opt = { fill: 'both', ...o };
+      let a;
+      try { a = el.animate(frames, opt); } catch (e) { a = el.animate(frames, { ...opt, easing: 'cubic-bezier(0.16, 1, 0.3, 1)' }); }
+      anims.push(a);
+      return a;
+    };
+    const full = { x: 0, y: 0, w: W, h: PH };
+    const fList = { x: c.x, y: c.y, w: c.w, h: c.h, r: L.cr }, fChar = { x: 0, y: 0, w: W, h: PH, r: 0 };
+    const insetOf = (t, f) => `inset(${f.y - t.y}px ${(t.x + t.w) - (f.x + f.w)}px ${(t.y + t.h) - (f.y + f.h)}px ${f.x - t.x}px round ${f.r}px)`;
+    // 进入：外框用较快的一组，头像文字用较慢的一组；返回时对调，头像文字先回到条目位置，不会被收拢的外框裁掉
+    const FS = toChar ? A : B, TS = toChar ? B : A;
+    const frameOpt = { duration: FS.dur, easing: FS.easing };
+    const textOpt = { duration: TS.dur, easing: TS.easing };
+    // 外框：角色页内容被裁成条目大小，再展开到整页
+    const roots = toChar ? realKids : [charLayer];
+    // 进入时头像会略微冲过终点：真实的滚动容器先不裁剪内容，结束后还原
+    const realBody = toChar ? realKids.find(el => el.classList.contains('be-p-body')) : null;
+    if (realBody) { realBody.style.minHeight = '0'; realBody.style.overflow = 'visible'; }
+    roots.forEach(el => {
+      const t = el === charLayer ? full : ctRect(panel, el);
+      an(el, { clipPath: insetOf(t, fList) }, { clipPath: insetOf(t, fChar) }, frameOpt);
+    });
+    an(tint, { clipPath: insetOf(full, fList), opacity: 1 }, { clipPath: insetOf(full, fChar), opacity: 0 }, frameOpt);
+    // 其余条目和标题：被外框的上下边缘推出去，同时变淡
+    an(listA, { transform: 'translateY(0px)', opacity: 1 }, { transform: `translateY(${-c.y}px)`, opacity: 0 }, frameOpt);
+    an(listB, { transform: 'translateY(0px)', opacity: 1 }, { transform: `translateY(${PH - c.y - c.h}px)`, opacity: 0 }, frameOpt);
+    // 头像和名字：从条目里的位置连续移到页面顶部，比外框稍慢
+    const q = sel => roots.flatMap(r => (r.matches(sel) ? [r] : []).concat(Array.from(r.querySelectorAll(sel))));
+    const av = q('.be-char-hero-avatar')[0], nm = q('.be-char-title')[0];
+    const sa = L.a.w / H.a.w, sn = L.fs / H.fs;
+    av.style.transformOrigin = nm.style.transformOrigin = '0 0';
+    an(av, { transform: `translate(${L.a.x - H.a.x}px, ${L.a.y - H.a.y}px) scale(${sa})`, borderRadius: (L.ar / sa) + 'px' },
+      { transform: 'translate(0px, 0px) scale(1)', borderRadius: H.ar + 'px' }, textOpt);
+    an(nm, { transform: `translate(${L.n.x - H.n.x}px, ${L.n.y - H.n.y}px) scale(${sn})` }, { transform: 'translate(0px, 0px) scale(1)' }, textOpt);
+    // 条目里的笔记数和日期：跟着名字移动并淡出
+    an(ghost, { transform: 'translate(0px, 0px)' }, { transform: `translate(${H.n.x - L.n.x}px, ${H.n.y - L.n.y}px)` }, textOpt);
+    an(ghost, { opacity: 1 }, { opacity: 0 }, toChar ? { duration: 110, easing: 'linear' } : { delay: 260, duration: 220, easing: 'ease-out' });
+    // 角色页其余内容：进入时等条目里的文字淡出后再淡入，返回时先淡出（两组文字不同时出现）
+    const fadeOpt = (delay) => toChar ? { delay, duration: 260, easing: 'ease-out' } : { duration: 140, easing: 'ease-out' };
+    q('.be-p-head, .be-char-stats, .be-search, .be-char-tools').forEach(el => an(el, { opacity: 0 }, { opacity: 1 }, fadeOpt(130)));
+    q('.be-char-notes').forEach(el => an(el, { opacity: 0 }, { opacity: 1 }, fadeOpt(110)));
+    // 统计、搜索框、按钮、笔记列表：和名字一起上移，保持彼此的相对位置
+    const gy = L.n.y - H.n.y;
+    q('.be-char-stats, .be-search, .be-char-tools, .be-char-notes').forEach(el => an(el, { transform: `translateY(${gy}px)` }, { transform: 'translateY(0px)' }, textOpt));
+    if (toChar) {
+      const list = q('.be-char-notes')[0];
+      Array.from(list ? list.children : []).slice(0, 9).forEach((el, i) =>
+        an(el, { opacity: 0, transform: 'translateY(22px)' }, { opacity: 1, transform: 'translateY(0px)' }, { ...textOpt, delay: 70 + i * 38 }));
+    }
+
+    // 3. 收尾与中途改向
+    const endOf = a => { try { return Number(a.effect.getComputedTiming().endTime) || 0; } catch (e) { return 0; } };
+    const total = Math.max(...anims.map(endOf));
+    const primary = anims.reduce((m, a) => (endOf(a) > endOf(m) ? a : m), anims[0]);
+    const st = { toChar, flip: null };
+    let done = false, started = false, guard = 0;
+    const finish = () => {
+      if (done) return;
+      done = true;
+      mainWin.clearTimeout(guard);
+      if (_charTrans === st) _charTrans = null;
+      anims.forEach(a => { try { a.cancel(); } catch (e) {} });
+      [tint, listA, listB, charLayer, ghost].forEach(n => { if (n) { try { n.remove(); } catch (e) {} } });
+      panel.classList.remove('be-ct-hide');
+      av.style.transformOrigin = nm.style.transformOrigin = '';
+      if (realBody) { realBody.style.minHeight = ''; realBody.style.overflow = ''; }
+      // 中途改过方向：真实内容换成最终停留的界面
+      if (st.toChar !== toChar) { if (st.toChar) showChar(); else showList(); }
+    };
+    st.flip = () => {
+      if (done) return;
+      st.toChar = !st.toChar;
+      if (!started) return finish();
+      anims.forEach(a => { try { a.reverse(); } catch (e) {} });
+      mainWin.clearTimeout(guard);
+      guard = mainWin.setTimeout(finish, total + 500);
+    };
+    _charTrans = st;
+    primary.onfinish = finish;
+    guard = mainWin.setTimeout(finish, total + 700);
+    if (!toChar) ghost.style.pointerEvents = 'auto', ghost.addEventListener('click', () => st.flip());
+    // 角色页内容多时渲染那一帧较慢：先停在起点，等起点画出来后的下一帧再开始计时
+    anims.forEach(a => a.pause());
+    const raf = mainWin.requestAnimationFrame || (f => setTimeout(f, 16));
+    raf(() => raf(() => { if (done) return; started = true; anims.forEach(a => a.play()); }));
   }
 
   // 角色面板的筛选状态（仅在该角色面板里使用，重渲染保留）
@@ -14135,20 +14365,25 @@ $(() => {
         <button class="be-btn" id="be-p-close">×</button>
       </div>
       <div class="be-p-body" id="be-char-body">
-        <div class="be-char-head">
-          <div class="be-char-title">${escapeHtml(ch.name)}</div>
+        <div class="be-char-hero">
+          <div class="be-char-hero-avatar" style="${ch.avatar ? `background-image:url('${ch.avatar}');` : ''}">${ch.avatar ? '' : escapeHtml(Array.from(ch.name || '')[0] || '')}</div>
+          <div class="be-char-hero-text">
+            <div class="be-char-title">${escapeHtml(ch.name)}</div>
+            <div class="be-char-stats" id="be-char-stats"></div>
+          </div>
+        </div>
+        <div class="be-search">
+          <input type="text" id="be-search-char" placeholder="在该角色内搜索…" value="${escapeHtml(charFilter.searchKey)}">
+        </div>
+        <div class="be-nb-tools be-char-tools">
           ${settings.mergeEnabled ? `<button class="be-filter-btn" id="be-merge-mode-btn">合并</button>` : ''}
           <button class="be-filter-btn" id="be-filter-btn">筛选</button>
           <button class="be-filter-btn" id="be-char-export" title="导出这个角色的笔记"><i class="fa-solid fa-file-export"></i></button>
         </div>
-        <div class="be-char-stats" id="be-char-stats"></div>
-        <div class="be-search">
-          <input type="text" id="be-search-char" placeholder="在该角色内搜索…" value="${escapeHtml(charFilter.searchKey)}">
-        </div>
-        <div id="be-char-notes"></div>
+        <div id="be-char-notes" class="be-char-notes"></div>
       </div>
     `;
-    panel.querySelector('#be-back').addEventListener('click', () => { panelView = 'notes'; renderPanel(); });
+    panel.querySelector('#be-back').addEventListener('click', () => charTransition(false));
     panel.querySelector('#be-p-close').addEventListener('click', closePanel);
     panel.querySelector('#be-filter-btn').addEventListener('click', () => openFilterSheet(() => fillCharNotes()));
     panel.querySelector('#be-char-export').addEventListener('click', () => openNotesExportSheet(currentCharKey));
