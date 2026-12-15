@@ -3726,7 +3726,7 @@ $(() => {
       display: inline-block;
       width: 2em;
       height: 1em;
-      vertical-align: -0.12em;
+      vertical-align: -0.17em;   /* 比字身框再低约 1px（19px 字号下），与同行文字的视觉中线对齐 */
       background: var(--be-card-fg, #333);
       border-radius: 3px;
     }
@@ -3734,7 +3734,7 @@ $(() => {
     .be-card .be-mask-symbol,
     .be-card .be-mask-custom { letter-spacing: 0.04em; opacity: 0.82; }
     /* 自定义打码样式：没填字符时是一个定宽空盒，外观由用户的 CSS 决定 */
-    .be-mask-cssbox { display: inline-block; height: 1em; vertical-align: -0.12em; }
+    .be-mask-cssbox { display: inline-block; height: 1em; vertical-align: -0.17em; }
     .be-radio-group.be-radio-wrap { flex-wrap: wrap; }
     /* 自定义样式列表（划线样式 / 打码样式） */
     .be-snip-list { display: flex; flex-direction: column; gap: 6px; margin: 4px 0 8px; }
@@ -3780,10 +3780,12 @@ $(() => {
     .be-opt-blk { display: inline-block; width: 2.2em; height: 1em; border-radius: 2px; background: currentColor; }
     .be-opt-tx { max-width: 34px; overflow: hidden; text-overflow: ellipsis; }
     .be-mask-chip-del { color: #ff9b9b; }
+    .be-src-label-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 6px; }
+    .be-src-label-row > label { margin: 0; }
     .be-mask-pv { font-size: 12px; line-height: 1.6; color: var(--be-panel-sub); margin: 6px 2px 8px; }
     .be-mask-pv-w { display: inline-block; margin: 0 3px; color: var(--be-panel-fg); vertical-align: baseline; }
     .be-mask-pv .be-opt-tx { max-width: none; }
-    .be-mask-pv .be-opt-blk { vertical-align: -0.12em; }
+    .be-mask-pv .be-opt-blk { vertical-align: -0.17em; }
     #be-card .be-mask { cursor: pointer; }
     /* 打码词 chip（设置面板 / 编辑出处） */
     .be-mask-chips { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
@@ -5489,6 +5491,7 @@ $(() => {
       margin-bottom: 10px;
       cursor: pointer;
       transition: background 0.15s;
+      contain: paint;   /* 每张卡片单独成一个绘制单元：某一张展开 / 收起时，其余卡片只移动位置，不重画（否则每帧重画整个列表） */
     }
     .be-note-card:hover { background: var(--be-panel-row-bg-hover); }
     .be-note-icon {
@@ -9022,7 +9025,7 @@ $(() => {
                   <div class="be-mask-chip-box" id="be-src-mask-chips"></div>
                 </div>
                 <div class="be-src-field">
-                  <label>默认打码形式</label>
+                  <div class="be-src-label-row"><label>默认打码形式</label><button type="button" class="be-mini-btn" id="be-src-mkc-add">新建样式</button></div>
                   <div class="be-radio-group be-radio-scroll" id="be-src-mask-style"></div>
                   <div class="be-mask-pv" id="be-src-mask-pv"></div>
                 </div>
@@ -9213,6 +9216,12 @@ $(() => {
       if (!btn) return;
       settings.maskStyle = btn.getAttribute('data-v');
       saveSettings(settings);
+      syncMaskStyle();
+      if (mainDoc.getElementById('be-card')) renderCard(lastText);
+    });
+    // 新建打码样式：保存后刷新本对话框的选项和卡片（排序、隐藏、删除仍在 设置 → 书摘卡片 → 打码 → 整理）
+    reNew('#be-src-mkc-add', async () => {
+      if (!(await editStyleSnippet('mask'))) return;
       syncMaskStyle();
       if (mainDoc.getElementById('be-card')) renderCard(lastText);
     });
