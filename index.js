@@ -4996,6 +4996,58 @@ $(() => {
       color: var(--be-panel-fg);
     }
     .be-char-hero .be-char-stats { margin: 3px 0 0; }
+    /* 角色页工具栏：搜索、合并、筛选、导出并排；滚动时贴在列表顶部。
+       按钮外框由四段拼成（左右两个端头 + 上下两条线），展开 / 收拢时只做位移和缩放 */
+    .be-tb {
+      position: sticky; top: 0; z-index: 3;
+      display: flex; justify-content: center; gap: 8px; flex-wrap: nowrap;
+      margin: 0 -18px 10px; padding: 8px 18px;
+      background: var(--be-panel-bg);
+    }
+    .be-tb-btn {
+      position: relative; box-sizing: border-box; flex: 0 0 auto;
+      display: inline-flex; align-items: center; gap: 5px;
+      height: 28px; padding: 0 12px; white-space: nowrap;
+      --be-tb-line: var(--be-panel-input-border);
+    }
+    /* 按钮自带的边框不显示，外框由 .be-tb-ol 画 */
+    .be-filter-btn.be-tb-btn, .be-filter-btn.be-tb-btn:hover, .be-filter-btn.be-tb-btn.active { border-color: transparent; }
+    .be-filter-btn.be-tb-btn:hover, .be-filter-btn.be-tb-btn.active { --be-tb-line: var(--be-accent); }
+    .be-tb-btn > i { font-size: 11px; position: relative; top: 1px; }
+    .be-tb-ol { position: absolute; left: -1px; top: -1px; right: -1px; bottom: -1px; pointer-events: none; }
+    .be-tb-ol > span { position: absolute; box-sizing: border-box; border: 0 solid var(--be-tb-line); }
+    /* 端头：一个完整的圆角框只露出半边（半边框直接画的话，位移到半个像素时切口处会多出一道细线） */
+    .be-tb-l, .be-tb-r { top: 0; bottom: 0; width: 14px; overflow: hidden; }
+    .be-tb-l { left: 0; }
+    .be-tb-r { right: 0; }
+    .be-tb-l::before, .be-tb-r::before { content: ''; position: absolute; top: 0; bottom: 0; width: 28px; box-sizing: border-box; border: 1px solid var(--be-tb-line); border-radius: 14px; }
+    .be-tb-l::before { left: 0; }
+    .be-tb-r::before { right: 0; }
+    .be-tb-t { left: 14px; right: 14px; top: 0; height: 1px; border-top-width: 1px !important; transform-origin: 0 0; }
+    .be-tb-b { left: 14px; right: 14px; bottom: 0; height: 1px; border-bottom-width: 1px !important; transform-origin: 0 0; }
+    .be-tb-search { cursor: pointer; }
+    #be-panel .be-tb-search input[type=text] {
+      display: none; flex: 1 1 auto; min-width: 0; width: 0; height: 100%;
+      background: none; border: 0; border-radius: 0; padding: 0; margin: 0; outline: none; box-shadow: none;
+      color: var(--be-panel-fg); font-size: 13px;
+    }
+    .be-tb-clear {
+      display: none; flex: 0 0 auto; width: 22px; height: 22px; margin-right: -6px;
+      align-items: center; justify-content: center;
+      background: none; border: 0; padding: 0; border-radius: 50%;
+      color: var(--be-panel-sub); font-size: 12px; cursor: pointer;
+    }
+    .be-tb-clear:hover { color: var(--be-accent); }
+    .be-tb-ghost { position: absolute; top: 0; height: 100%; display: flex; align-items: center; pointer-events: none; }
+    /* 搜索展开：搜索框占满左侧，其余按钮只留图标靠右 */
+    .be-tb-searching { justify-content: flex-start; }
+    .be-tb-searching .be-tb-search { flex: 1 1 auto; min-width: 0; cursor: text; }
+    .be-tb-searching .be-tb-search:focus-within { --be-tb-line: var(--be-accent); }
+    .be-tb-searching .be-tb-search .be-tb-label { display: none; }
+    #be-panel .be-tb-searching .be-tb-search input[type=text] { display: block; }
+    .be-tb-searching .be-tb-search.be-tb-has .be-tb-clear { display: inline-flex; }
+    .be-tb-searching .be-tb-btn:not(.be-tb-search) { width: 32px; padding: 0; justify-content: center; }
+    .be-tb-searching .be-tb-btn:not(.be-tb-search) .be-tb-label { display: none; }
     /* 笔记本总览 ↔ 角色页的条目放大转场：临时图层，转场结束即移除 */
     .be-ct-layer {
       position: absolute; left: 0; top: 0; width: 100%; height: 100%;
@@ -7512,7 +7564,7 @@ $(() => {
     mainDoc.getElementById('be-merge-target-mask')?.classList.remove('open');
     let splitCount = 0;
     if (target === 'note' || target === 'both') {
-      splitCount = saveMergedAsNotes(items);
+      splitCount = saveMergedAsNotes(items, deleteOriginal);
     }
     if (target === 'card' || target === 'both') {
       lastText = mergedText;
@@ -7525,6 +7577,8 @@ $(() => {
         if (note) removeNote(note.charKey, it.noteId);
         unwrapHighlightSpans(it.noteId);
       });
+      // 合并后的笔记若沿用了原划线的位置，把正文里的划线重新画到它名下
+      if (target === 'note' || target === 'both') { try { restoreHighlights(); } catch (e) {} }
     }
     const doneMsg = target === 'both' ? '已存为笔记并生成书摘' : (target === 'note' ? '已存为笔记' : '已生成书摘');
     toast(deleteOriginal ? `${doneMsg}，原有 ${count} 条划线已删除` : doneMsg, 'success');
@@ -7534,7 +7588,27 @@ $(() => {
   // 按来源角色分组分别存成笔记，不再一律存进"当前实际激活角色"的桶——合并篮子里的条目可能是从
   // 笔记本翻出来的、属于别的角色（甚至没有激活角色，归到 unknown）的历史划线，混在一起合并时
   // 要按各自本来所属的角色拆开保存。返回实际拆出的笔记条数（用于提示用户是否发生了拆分）。
-  function saveMergedAsNotes(items) {
+  // keepPlace：原划线会被删除时，若这一组原划线都在同一个聊天的同一楼（同一个 swipe），合并后的笔记沿用它们的位置，
+  // 正文里的划线不消失，归到合并后的笔记上（点任意一段都打开这条笔记，也可以再次加入合并）。
+  // 原划线保留时不沿用位置，否则同一段文字上会有两条划线重叠。
+  function mergedPlace(groupItems) {
+    const src = groupItems.map(it => it.noteId ? findNoteById(it.noteId) : null);
+    if (!src.length || src.some(n => !n || n.type !== 'highlight' || !n.msgId)) return null;
+    const f = src[0];
+    // 聊天名：旧笔记可能没有记，没记的不算不同
+    const chat = (src.find(n => n.chatId) || {}).chatId || '';
+    if (!src.every(n => String(n.msgId) === String(f.msgId) && (!n.chatId || n.chatId === chat) && (n.swipeId ?? -1) === (f.swipeId ?? -1))) return null;
+    const segments = [];
+    src.forEach(n => {
+      const segs = Array.isArray(n.segments) && n.segments.length ? n.segments : String(n.text || '').split(/\r?\n+/).map(s => s.trim()).filter(Boolean);
+      segs.forEach(s => { if (!segments.includes(s)) segments.push(s); });
+    });
+    if (!segments.length) return null;
+    const place = { msgId: f.msgId, segments, style: f.style, stripStyle: f.stripStyle, ...(chat ? { chatId: chat } : {}) };
+    ['swipeId', 'color', 'underlineColor', 'markerColor', 'userName', 'userAvatar'].forEach(k => { if (f[k] !== undefined) place[k] = f[k]; });
+    return place;
+  }
+  function saveMergedAsNotes(items, keepPlace) {
     const ctx = getContext();
     const groups = new Map(); // charKey -> items[]
     items.forEach(it => {
@@ -7544,10 +7618,12 @@ $(() => {
     });
     groups.forEach((groupItems, key) => {
       const text = groupItems.map(x => x.text).join('\n\n');
+      const place = keepPlace ? mergedPlace(groupItems) : null;
       addNote({
         type: 'highlight', text, thoughts: [], merged: true, mergedCount: groupItems.length,
         style: settings.lastStyle || settings.highlightStyle,
-        chatId: groupItems[0]?.chatId || ''
+        chatId: groupItems[0]?.chatId || '',
+        ...(place || {})   // 含 chatId 时覆盖上一行
       }, key);
     });
     return groups.size;
@@ -11403,10 +11479,11 @@ $(() => {
       aNew = anim(container, [{ transform: `translateX(${d * 100}%) rotateY(${d * 90}deg)` }, { transform: 'translateX(0) rotateY(0deg)' }], { duration: dur, easing: ease });
       aOld = anim(old, [{ transform: 'translateX(0) rotateY(0deg)', opacity: 1 }, { opacity: 1, offset: 0.6 }, { transform: `translateX(${-d * 100}%) rotateY(${-d * 90}deg)`, opacity: 0 }], { duration: dur, easing: ease, fill: 'forwards' });
     } else {
-      // 弹簧：整页推入推出，接近临界阻尼（约 200ms 到位、几乎不过冲）；旧页在前半程淡出，结尾不会残留旧内容
-      const ease = cssVar('--be-page-curve', 'cubic-bezier(0.16, 1, 0.3, 1)');
-      aNew = anim(container, [{ transform: `translateX(${d * 100}%)` }, { transform: 'translateX(0)' }], { duration: 500, easing: ease });
-      aOld = anim(old, [{ transform: 'translateX(0)', opacity: 1 }, { opacity: 0, offset: 0.55 }, { transform: `translateX(${-d * 100}%)`, opacity: 0 }], { duration: 500, easing: ease, fill: 'forwards' });
+      // 弹簧：整页推入推出，刚度 172 / 阻尼 20.5（约 670ms，轻微回弹），与角色页放大转场里头像文字用的是同一组；
+      // 原先的曲线 170ms 就走到 92%、到位即停，手感发硬（用户反馈）。旧页在前半程淡出，结尾不会残留旧内容
+      const sp = springEase(172, 20.5);
+      aNew = anim(container, [{ transform: `translateX(${d * 100}%)` }, { transform: 'translateX(0)' }], { duration: sp.dur, easing: sp.easing });
+      aOld = anim(old, [{ transform: 'translateX(0)', opacity: 1 }, { opacity: 0, offset: 0.55 }, { transform: `translateX(${-d * 100}%)`, opacity: 0 }], { duration: sp.dur, easing: sp.easing, fill: 'forwards' });
     }
     let finished = false;
     const done = () => {
@@ -14363,11 +14440,11 @@ $(() => {
     an(ghost, { opacity: 1 }, { opacity: 0 }, toChar ? { duration: 110, easing: 'linear' } : { delay: 260, duration: 220, easing: 'ease-out' });
     // 角色页其余内容：进入时等条目里的文字淡出后再淡入，返回时先淡出（两组文字不同时出现）
     const fadeOpt = (delay) => toChar ? { delay, duration: 260, easing: 'ease-out' } : { duration: 140, easing: 'ease-out' };
-    q('.be-p-head, .be-char-stats, .be-search, .be-char-tools').forEach(el => an(el, { opacity: 0 }, { opacity: 1 }, fadeOpt(130)));
+    q('.be-p-head, .be-char-stats, .be-char-tools').forEach(el => an(el, { opacity: 0 }, { opacity: 1 }, fadeOpt(130)));
     q('.be-char-notes').forEach(el => an(el, { opacity: 0 }, { opacity: 1 }, fadeOpt(110)));
     // 统计、搜索框、按钮、笔记列表：和名字一起上移，保持彼此的相对位置
     const gy = L.n.y - H.n.y;
-    q('.be-char-stats, .be-search, .be-char-tools, .be-char-notes').forEach(el => an(el, { transform: `translateY(${gy}px)` }, { transform: 'translateY(0px)' }, textOpt));
+    q('.be-char-stats, .be-char-tools, .be-char-notes').forEach(el => an(el, { transform: `translateY(${gy}px)` }, { transform: 'translateY(0px)' }, textOpt));
     if (toChar) {
       const list = q('.be-char-notes')[0];
       Array.from(list ? list.children : []).slice(0, 9).forEach((el, i) =>
@@ -14428,6 +14505,7 @@ $(() => {
   // 每次重新进入角色面板都复位，避免退出再进来时忘记自己还在合并模式里。
   let charMergeMode = false;
 
+  const TB_OUTLINE = '<span class="be-tb-ol" aria-hidden="true"><span class="be-tb-l"></span><span class="be-tb-t"></span><span class="be-tb-b"></span><span class="be-tb-r"></span></span>';
   function renderCharNotes(panel) {
     const notes = loadNotes();
     const ch = notes[currentCharKey];
@@ -14447,13 +14525,15 @@ $(() => {
             <div class="be-char-stats" id="be-char-stats"></div>
           </div>
         </div>
-        <div class="be-search">
-          <input type="text" id="be-search-char" placeholder="在该角色内搜索…" value="${escapeHtml(charFilter.searchKey)}">
-        </div>
-        <div class="be-nb-tools be-char-tools">
-          ${settings.mergeEnabled ? `<button class="be-filter-btn" id="be-merge-mode-btn">合并</button>` : ''}
-          <button class="be-filter-btn" id="be-filter-btn">筛选</button>
-          <button class="be-filter-btn" id="be-char-export" title="导出这个角色的笔记"><i class="fa-solid fa-file-export"></i></button>
+        <div class="be-char-tools be-tb${charFilter.searchKey ? ' be-tb-searching' : ''}" id="be-char-tb">
+          <div class="be-filter-btn be-tb-btn be-tb-search${charFilter.searchKey ? ' be-tb-has' : ''}" id="be-tb-search" role="button" tabindex="0" title="在该角色内搜索">
+            ${TB_OUTLINE}<i class="fa-solid fa-magnifying-glass"></i><span class="be-tb-label">搜索</span>
+            <input type="text" id="be-search-char" placeholder="在该角色内搜索…" value="${escapeHtml(charFilter.searchKey)}">
+            <button type="button" class="be-tb-clear" id="be-tb-clear" title="清空搜索"><i class="fa-solid fa-xmark"></i></button>
+          </div>
+          ${settings.mergeEnabled ? `<button class="be-filter-btn be-tb-btn" id="be-merge-mode-btn" title="合并">${TB_OUTLINE}<i class="fa-solid fa-layer-group"></i><span class="be-tb-label">合并</span></button>` : ''}
+          <button class="be-filter-btn be-tb-btn" id="be-filter-btn" title="筛选">${TB_OUTLINE}<i class="fa-solid fa-filter"></i><span class="be-tb-label">筛选</span></button>
+          <button class="be-filter-btn be-tb-btn" id="be-char-export" title="导出这个角色的笔记">${TB_OUTLINE}<i class="fa-solid fa-file-export"></i><span class="be-tb-label">导出</span></button>
         </div>
         <div id="be-char-notes" class="be-char-notes"></div>
       </div>
@@ -14465,21 +14545,91 @@ $(() => {
     panel.querySelector('#be-merge-mode-btn')?.addEventListener('click', e => {
       const wasOn = charMergeMode;
       charMergeMode = !charMergeMode;
-      e.target.textContent = charMergeMode ? '完成' : '合并';
-      e.target.classList.toggle('active', charMergeMode);
+      const mb = e.currentTarget;
+      mb.querySelector('.be-tb-label').textContent = charMergeMode ? '完成' : '合并';
+      mb.querySelector('i').className = charMergeMode ? 'fa-solid fa-check' : 'fa-solid fa-layer-group';
+      mb.title = charMergeMode ? '完成' : '合并';
+      mb.classList.toggle('active', charMergeMode);
       fillCharNotes();
       // 关闭合并模式（点"完成"）且篮子里有内容 → 直接进入合并收尾，不用再去找悬浮篮子
       if (wasOn && !charMergeMode && mergeBasket.length > 0) finalizeMergeFlow();
     });
     const searchEl = panel.querySelector('#be-search-char');
-    if (searchEl) {
-      searchEl.addEventListener('input', e => {
-        charFilter.searchKey = e.target.value;
-        clearTimeout(_searchDebounce);
-        _searchDebounce = setTimeout(fillCharNotes, 200);
-      });
-    }
+    const tbSearch = panel.querySelector('#be-tb-search');
+    const tb = panel.querySelector('#be-char-tb');
+    searchEl.addEventListener('input', e => {
+      charFilter.searchKey = e.target.value;
+      tbSearch.classList.toggle('be-tb-has', !!e.target.value);
+      clearTimeout(_searchDebounce);
+      _searchDebounce = setTimeout(fillCharNotes, 200);
+    });
+    searchEl.addEventListener('keydown', e => { if (e.key === 'Enter') searchEl.blur(); });
+    // 点「搜索」展开成输入框；输入框为空时点别处收回；有搜索词时保持展开，点「清空」后收回并显示全部
+    const openSearch = () => {
+      if (tb.classList.contains('be-tb-searching')) return;
+      charToolbarSwap(tb, true);
+      try { searchEl.focus({ preventScroll: true }); } catch (e) { searchEl.focus(); }
+    };
+    tbSearch.addEventListener('click', e => { if (!e.target.closest('.be-tb-clear')) openSearch(); });
+    tbSearch.addEventListener('keydown', e => { if (e.target === tbSearch && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); openSearch(); } });
+    panel.querySelector('#be-tb-clear').addEventListener('click', e => {
+      e.stopPropagation();
+      searchEl.value = ''; charFilter.searchKey = '';
+      tbSearch.classList.remove('be-tb-has');
+      clearTimeout(_searchDebounce);
+      searchEl.blur();
+      charToolbarSwap(tb, false);
+      fillCharNotes();
+    });
+    panel.querySelector('#be-char-body').addEventListener('pointerdown', e => {
+      if (!tb.classList.contains('be-tb-searching') || searchEl.value || tbSearch.contains(e.target)) return;
+      searchEl.blur();
+      charToolbarSwap(tb, false);
+    }, true);
     fillCharNotes();
+  }
+  // 工具栏在「四个按钮」和「搜索框 + 三个图标」之间切换：排版一次改到位，再让每个按钮从原来的位置和宽度过渡过来。
+  // 外框的端头只做位移、上下两条线只做横向缩放，文字淡入淡出
+  function charToolbarSwap(tb, searching) {
+    const items = Array.from(tb.querySelectorAll('.be-tb-btn'));
+    (tb._beAnims || []).forEach(a => { try { a.cancel(); } catch (e) {} });
+    tb.querySelectorAll('.be-tb-ghost').forEach(n => n.remove());
+    tb._beAnims = [];
+    let reduce = false; try { reduce = mainWin.matchMedia('(prefers-reduced-motion: reduce)').matches; } catch (e) {}
+    const canAnim = !reduce && typeof tb.animate === 'function';
+    const before = canAnim ? items.map(el => {
+      const lb = el.querySelector('.be-tb-label');
+      const r = ctRect(tb, el);
+      return { x: r.x, w: r.w, lx: lb && lb.offsetParent ? ctRect(tb, lb).x - r.x : null, text: lb ? lb.textContent : '' };
+    }) : null;
+    tb.classList.toggle('be-tb-searching', searching);
+    if (!canAnim) return;
+    const after = items.map(el => ctRect(tb, el));
+    const sp = springEase(224, 23.3);
+    const opt = { duration: sp.dur, easing: sp.easing };
+    const an = (el, frames, o) => {
+      let a;
+      try { a = el.animate(frames, o); } catch (e) { a = el.animate(frames, { ...o, easing: 'cubic-bezier(0.16, 1, 0.3, 1)' }); }
+      tb._beAnims.push(a);
+      return a;
+    };
+    items.forEach((el, i) => {
+      const b = before[i], a = after[i];
+      const line = w => Math.max(1, w - 28);
+      an(el, [{ transform: `translateX(${b.x - a.x}px)` }, { transform: 'translateX(0px)' }], opt);
+      an(el.querySelector('.be-tb-r'), [{ transform: `translateX(${b.w - a.w}px)` }, { transform: 'translateX(0px)' }], opt);
+      el.querySelectorAll('.be-tb-t, .be-tb-b').forEach(l => an(l, [{ transform: `scaleX(${line(b.w) / line(a.w)})` }, { transform: 'scaleX(1)' }], opt));
+      const lb = el.querySelector('.be-tb-label');
+      if (lb && lb.offsetParent) an(lb, [{ opacity: 0 }, { opacity: 1 }], { duration: 200, delay: 90, easing: 'ease-out', fill: 'backwards' });
+      else if (b.lx != null) {
+        // 消失的文字：留一份在原位淡出
+        const g = mainDoc.createElement('span');
+        g.className = 'be-tb-ghost'; g.textContent = b.text; g.style.left = b.lx + 'px';
+        el.appendChild(g);
+        an(g, [{ opacity: 1 }, { opacity: 0 }], { duration: 80, easing: 'linear', fill: 'forwards' }).onfinish = () => g.remove();
+      }
+    });
+    if (searching) tb.querySelectorAll('.be-tb-search input, .be-tb-clear').forEach(n => an(n, [{ opacity: 0 }, { opacity: 1 }], { duration: 220, delay: 110, easing: 'ease-out', fill: 'backwards' }));
   }
 
   function fillCharNotes() {
