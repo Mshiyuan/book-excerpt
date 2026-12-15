@@ -1577,6 +1577,10 @@ $(() => {
       ? `<span class="be-mask be-mask-css be-mkc-${d.id}">${escapeHtml(chars.length === 1 ? chars[0].repeat(3) : chars.join(''))}</span>`
       : `<span class="be-mask be-mask-css be-mask-cssbox be-mkc-${d.id}" style="width:2.4em"></span>`}</span>`;
   }
+  // 所选打码形式的效果示例（选择栏下方的一行）
+  function maskPreviewHtml(style) {
+    return `效果示例：与<span class="be-mask-pv-w">${maskSampleHtml(maskStyleValid(style) ? style : 'block')}</span>的对话`;
+  }
   // 打码形式的选择按钮（横排，可左右滑动）。attr：按钮上的属性名（data-v / data-ms）；withDefault：最前面加「默认」。
   // 隐藏的形式不列出，正在使用的那一种除外
   function maskStyleRows(cur, attr, withDefault) {
@@ -2879,6 +2883,8 @@ $(() => {
     .be-highlight.style-none { border-bottom: none; background: none; }
     .be-chl-top { display: flex; align-items: center; gap: 4px; }
     .be-chl-top .be-chl-sts { display: flex; align-items: center; margin-left: auto; }
+    .be-hl-row1 button.be-hl-st { padding: 0; }   /* 圆形样式按钮不吃第一行文字按钮的内边距，否则示意字母被挤窄 */
+    .be-hl-st > .be-hl-sample { flex: 0 0 auto; }
     /* 卡片选区工具条上的文字图标（下划线/荧光笔/字色/加粗） */
     .be-chl-ico { display: block; }
     .be-chl-ico-c { color: #e8a0a0; }
@@ -2941,6 +2947,10 @@ $(() => {
       overflow: hidden;
     }
     .be-hl-col.rainbow.active { opacity: 1; border-color: transparent; color: #fff; text-shadow: 0 0 2px rgba(0,0,0,0.6); }
+    .be-hl-plus { position: absolute; left: 50%; top: 50%; width: 10px; height: 10px; margin: -5px 0 0 -5px; pointer-events: none; }
+    .be-hl-plus::before, .be-hl-plus::after { content: ''; position: absolute; background: currentColor; border-radius: 1px; }
+    .be-hl-plus::before { left: 0; right: 0; top: 50%; height: 1.5px; margin-top: -0.75px; }
+    .be-hl-plus::after { top: 0; bottom: 0; left: 50%; width: 1.5px; margin-left: -0.75px; }
     .be-hl-col-input {
       position: absolute;
       inset: 0;
@@ -3131,8 +3141,10 @@ $(() => {
     .be-flip-name { font-size: 17px; font-weight: 600; letter-spacing: 0.04em; }
     .be-flip-sub { font-size: 12px; }
     .be-flip-hint { font-size: 11px; opacity: 0.7; margin-top: 4px; }
-    .be-flip-glare { position: absolute; inset: 0; pointer-events: none; border-radius: inherit; opacity: 0; transition: opacity 0.3s ease-out;
-      background: radial-gradient(circle at var(--gx, 50%) var(--gy, 50%), rgba(255,255,255,0.38), rgba(255,255,255,0) 58%); }
+    .be-flip-glare { position: absolute; inset: 0; pointer-events: none; border-radius: inherit; overflow: hidden; opacity: 0; transition: opacity 0.3s ease-out; }
+    /* 光斑：固定大小的径向渐变，跟随手指只改 transform，由合成器处理 */
+    .be-flip-glare > b { position: absolute; left: 0; top: 0; border-radius: 50%; will-change: transform;
+      background: radial-gradient(circle closest-side, rgba(255,255,255,0.38), rgba(255,255,255,0)); }
     .be-flip-lit .be-flip-glare { opacity: 1; transition-duration: 0.1s; }
     /* 内容区是滚动容器：外层卡片的 touch-action:none 管不到滚动容器里面（浏览器规则），这里也要设，
        否则翻到书摘面后手指一动就被浏览器当成滚动、取消卡片的指针事件，倾斜和高光断断续续。触摸滚动交给右侧滑动条 */
@@ -3768,6 +3780,10 @@ $(() => {
     .be-opt-blk { display: inline-block; width: 2.2em; height: 1em; border-radius: 2px; background: currentColor; }
     .be-opt-tx { max-width: 34px; overflow: hidden; text-overflow: ellipsis; }
     .be-mask-chip-del { color: #ff9b9b; }
+    .be-mask-pv { font-size: 12px; line-height: 1.6; color: var(--be-panel-sub); margin: 6px 2px 8px; }
+    .be-mask-pv-w { display: inline-block; margin: 0 3px; color: var(--be-panel-fg); vertical-align: baseline; }
+    .be-mask-pv .be-opt-tx { max-width: none; }
+    .be-mask-pv .be-opt-blk { vertical-align: -0.12em; }
     #be-card .be-mask { cursor: pointer; }
     /* 打码词 chip（设置面板 / 编辑出处） */
     .be-mask-chips { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
@@ -4805,7 +4821,7 @@ $(() => {
       padding: 2px 6px; font-size: 12px; opacity: 0.6;
     }
     .be-tpl-custom-row button:hover, .be-font-custom-row button:hover { opacity: 1; color: #ff9b9b; }
-    .be-font-custom-row button[data-fedit] { font-size: 11px; }
+    .be-font-custom-row button { width: 28px; height: 28px; padding: 0; display: inline-flex; align-items: center; justify-content: center; font-size: 12px; }
     .be-font-custom-row button[data-fedit]:hover { color: var(--be-panel-fg); }
     .be-tpl-drag-handle { cursor: grab; opacity: 0.35; padding: 0 4px; display: inline-flex; align-items: center; flex: 0 0 auto; }
     .be-tpl-drag-handle svg { width: 11px; height: 11px; fill: currentColor; }
@@ -5339,8 +5355,13 @@ $(() => {
       --be-out: cubic-bezier(0.2, 0.8, 0.2, 1);
       --be-in: var(--be-exit-ease);
     }
+    :root {
+      --be-fold-open-dur: 640ms; --be-fold-close-dur: 670ms;
+      --be-fold-snappy: linear(0, 0.018, 0.064, 0.129, 0.205, 0.286, 0.368, 0.448, 0.523, 0.593, 0.657, 0.714, 0.764, 0.807, 0.845, 0.877, 0.904, 0.926, 0.945, 0.96, 0.972, 0.981, 0.989, 0.994, 0.999, 1.002, 1.004, 1.005, 1.006, 1.006, 1.006, 1.006, 1.006, 1.005, 1.005, 1.004, 1.004, 1.003, 1.003, 1.002, 1);
+      --be-fold-smooth: linear(0, 0.019, 0.067, 0.132, 0.206, 0.284, 0.36, 0.433, 0.502, 0.565, 0.622, 0.673, 0.718, 0.758, 0.793, 0.823, 0.849, 0.872, 0.892, 0.908, 0.923, 0.935, 0.945, 0.954, 0.961, 0.968, 0.973, 0.977, 0.981, 0.984, 0.987, 0.989, 0.991, 0.992, 0.994, 0.995, 0.996, 0.996, 0.997, 0.997, 1);
+    }
     @supports not (animation-timing-function: linear(0, 1)) {
-      :root { --be-spring-curve: cubic-bezier(0.16, 1, 0.3, 1); --be-page-curve: cubic-bezier(0.16, 1, 0.3, 1); }
+      :root { --be-spring-curve: cubic-bezier(0.16, 1, 0.3, 1); --be-page-curve: cubic-bezier(0.16, 1, 0.3, 1); --be-fold-snappy: cubic-bezier(0.16, 1, 0.3, 1); --be-fold-smooth: cubic-bezier(0.22, 1, 0.36, 1); }
     }
     /* 柔和淡入：像羽毛从下面飘上来，减速很柔、带一点朦胧（进入时有 3px 模糊），整体更慢 */
     body.be-mot-soft {
@@ -5527,24 +5548,49 @@ $(() => {
       word-break: break-word;
       white-space: pre-wrap;                 /* 保留分段换行；行首空白在生成时已去掉 */
     }
-    .be-note-qt {
-      display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; line-clamp: 3;
-      overflow: hidden;                      /* 列表里最多显示 3 行，超出以省略号结尾；可在列表内展开 */
+    /* 列表里最多显示 3 行（行高 1.6em，共 4.8em）。超出的条目由脚本加上 .fold 并补一个折叠区：
+       上面的正文块固定显示前 3 行；折叠区里是同一段文字上移 3 行后的部分（即第 4 行起），
+       用 grid 行高 0fr ↔ 1fr 展开 / 收起，内容同时做透明度和 8px 位移 */
+    .be-note-qt { max-height: 4.8em; overflow: hidden; }
+    .be-note-quote.fold { position: relative; }
+    .be-fold {
+      display: grid; grid-template-rows: 0fr; overflow: hidden;   /* 裁剪放在容器上：过渡中 fr 小于 1 时，容器高度按曲线变化，行轨道却是它的平方，裁在内层会比容器矮一截 */
+      transition: grid-template-rows var(--be-fold-close-dur) var(--be-fold-smooth);
     }
-    .be-note-quote.open .be-note-qt { display: block; -webkit-line-clamp: unset; line-clamp: unset; overflow: visible; }
-    /* 「展开 / 收起」排在文字末尾：正文块右侧放一个与正文等高的浮动占位，把按钮顶到最后一行的行尾，文字绕开它 */
-    .be-note-quote { display: flex; }
-    .be-note-qt { flex: 1 1 auto; min-width: 0; }
-    .be-note-quote:not(.open) .be-note-qt::before { content: ''; float: right; width: 0; height: 100%; margin-bottom: -1.6em; }
+    .be-fold > .be-fold-inner { min-height: 0; }
+    .be-fold .be-fold-content {
+      margin-top: -4.8em;
+      opacity: 0; transform: translateY(-8px);
+      transition: opacity 150ms ease-out, transform var(--be-fold-close-dur) var(--be-fold-smooth);
+    }
+    .be-note-quote.open > .be-fold {
+      grid-template-rows: 1fr;
+      transition: grid-template-rows var(--be-fold-open-dur) var(--be-fold-snappy);
+    }
+    .be-note-quote.open > .be-fold .be-fold-content {
+      opacity: 1; transform: none;
+      transition: opacity 300ms ease-out 80ms, transform var(--be-fold-open-dur) var(--be-fold-snappy);
+    }
+    @media (prefers-reduced-motion: reduce) {
+      .be-fold, .be-note-quote.open > .be-fold { transition: grid-template-rows 0ms; }
+      .be-fold .be-fold-content, .be-note-quote.open > .be-fold .be-fold-content { transform: none; transition: opacity 200ms ease-out; }
+    }
+    /* 折叠时第 3 行行尾渐隐，让出「展开」的位置 */
+    .be-note-quote.fold:not(.open) > .be-note-qt {
+      -webkit-mask-image: linear-gradient(#000, #000), linear-gradient(to right, #000 calc(100% - 6em), transparent calc(100% - 3em));
+      mask-image: linear-gradient(#000, #000), linear-gradient(to right, #000 calc(100% - 6em), transparent calc(100% - 3em));
+      -webkit-mask-size: 100% calc(100% - 1.6em), 100% 1.6em; mask-size: 100% calc(100% - 1.6em), 100% 1.6em;
+      -webkit-mask-position: 0 0, 0 100%; mask-position: 0 0, 0 100%;
+      -webkit-mask-repeat: no-repeat; mask-repeat: no-repeat;
+    }
     .be-note-fold {
-      background: none; border: none; box-shadow: none; margin: 0; min-width: 0;
+      display: none; background: none; border: none; box-shadow: none; margin: 0; min-width: 0;
       font: inherit; font-size: 12px; color: var(--be-accent); cursor: pointer;
     }
-    .be-fold-open { float: right; clear: both; padding: 0 0 0 8px; height: 1.6em; line-height: 1.6em; }
-    .be-fold-close { display: none; padding: 0 0 0 8px; line-height: inherit; vertical-align: baseline; }
-    .be-note-quote.open .be-fold-open { display: none; }
-    .be-note-quote.open .be-fold-close { display: inline; }
-    .be-note-fold[hidden] { display: none; }
+    .be-fold-open { position: absolute; right: 0; top: 41.6px; padding: 0 0 0 8px; height: 20.8px; line-height: 20.8px; }   /* 第 3 行：13px × 1.6 × 2 */
+    .be-fold-close { padding: 0 0 0 8px; line-height: inherit; vertical-align: baseline; }
+    .be-note-quote.fold:not(.open) > .be-fold-open { display: block; }
+    .be-note-quote.fold.open .be-fold-close { display: inline; }
     .be-note-quote.plain { border-left: none; padding-left: 0; }
     .be-para-gap { display: block; height: 0.7em; }
     .be-note-more {
@@ -6268,6 +6314,8 @@ $(() => {
       }
       const g = _selGood;
       if (!sT && !eT && !g) return range;        // 两端都不在正文里，也没有可参照的选区：不是从消息里选出来的，不处理
+      // 两端都在聊天区之外（例如阅读器、其他面板里的选区）：不属于聊天区，不处理
+      if (!chat.contains(elOf(range.startContainer)) && !chat.contains(elOf(range.endContainer))) return range;
       const cr = chat.getBoundingClientRect();
       const caretAt = (x, y) => {
         if (mainDoc.caretPositionFromPoint) { const p = mainDoc.caretPositionFromPoint(x, y); return p ? [p.offsetNode, p.offset] : null; }
@@ -8236,7 +8284,7 @@ $(() => {
           <button class="be-hl-col be-hl-col-clear ${curColor==='transparent'?'active':''}" data-col="transparent" title="透明：保留划线记录，不显示线条"></button>
           ${palette.map(c => `<button class="be-hl-col ${curColor===c.toLowerCase()?'active':''}" data-col="${c}" style="background:${c};"></button>`).join('')}
           <span class="be-hl-col rainbow ${ownColor ? 'active' : ''}" title="自选颜色" ${ownColor ? `style="background:${curColor};"` : ''}>
-            +
+            <span class="be-hl-plus"></span>
             <input type="color" class="be-hl-col-input" value="${escapeHtml(initialCustomColor)}">
           </span>
         </div>
@@ -8351,9 +8399,9 @@ $(() => {
           <div class="be-flip-name">${escapeHtml(name)}</div>
           ${sub ? `<div class="be-flip-sub" style="color:${c.sub}">${escapeHtml(sub)}</div>` : ''}
           <div class="be-flip-hint" style="color:${c.sub}">轻点翻面</div>
-          <i class="be-flip-glare"></i>
+          <i class="be-flip-glare"><b></b></i>
         </div>
-        <div class="be-flip-face be-flip-txt" style="${faceCss}"><div class="be-flip-scroll">${textHtml}</div><div class="be-flip-bar" style="--bar:${c.sub}"><i></i></div><i class="be-flip-glare"></i></div>
+        <div class="be-flip-face be-flip-txt" style="${faceCss}"><div class="be-flip-scroll">${textHtml}</div><div class="be-flip-bar" style="--bar:${c.sub}"><i></i></div><i class="be-flip-glare"><b></b></i></div>
       </div>
     </div>`;
   }
@@ -8366,6 +8414,7 @@ $(() => {
       const card = el.querySelector('.be-flip-card');
       let base = el.getAttribute('data-face') === 'text' ? 180 : 0;
       let down = null;
+      const glares = Array.from(el.querySelectorAll('.be-flip-glare > b'));
       const MAX = 12;
       const set = (rx, ry, how) => {
         card.style.transition = how;
@@ -8376,8 +8425,12 @@ $(() => {
         const r = el.getBoundingClientRect();
         const px = Math.max(0, Math.min(1, (e.clientX - r.left) / r.width)), py = Math.max(0, Math.min(1, (e.clientY - r.top) / r.height));
         set(-(py - 0.5) * 2 * MAX, (px - 0.5) * 2 * MAX, 'transform 100ms ease-out');
-        el.style.setProperty('--gx', (px * 100).toFixed(1) + '%');
-        el.style.setProperty('--gy', (py * 100).toFixed(1) + '%');
+        const w = el.offsetWidth, h = el.offsetHeight, R = Math.round(0.5 * Math.hypot(w, h));
+        glares.forEach(g => {
+          if (g._r !== R) { g._r = R; g.style.width = g.style.height = (2 * R) + 'px'; g.style.margin = `${-R}px 0 0 ${-R}px`; }
+          g.style.transform = `translate3d(${(px * w).toFixed(1)}px, ${(py * h).toFixed(1)}px, 0)`;
+        });
+        el.dataset.gx = (px * 100).toFixed(1);
         el.classList.add('be-flip-lit');
       };
       const settle = () => {
@@ -8971,6 +9024,7 @@ $(() => {
                 <div class="be-src-field">
                   <label>默认打码形式</label>
                   <div class="be-radio-group be-radio-scroll" id="be-src-mask-style"></div>
+                  <div class="be-mask-pv" id="be-src-mask-pv"></div>
                 </div>
                 <div class="be-src-field" id="be-src-mask-char-field">
                   <label>自定义符号</label>
@@ -9104,6 +9158,8 @@ $(() => {
       const st = maskStyleValid(settings.maskStyle) ? settings.maskStyle : 'block';
       const grp = mask.querySelector('#be-src-mask-style');
       if (grp) grp.innerHTML = maskStyleRows(st, 'data-v', false);
+      const pv = mask.querySelector('#be-src-mask-pv');
+      if (pv) pv.innerHTML = maskPreviewHtml(st);
       const cf = mask.querySelector('#be-src-mask-char-field');
       if (cf) cf.style.display = (st === 'custom') ? '' : 'none';
       const tf = mask.querySelector('#be-src-mask-text-field');
@@ -9520,113 +9576,50 @@ $(() => {
     const run = () => {
       let pending = false;
       list.querySelectorAll('.be-note-quote:not([data-fm])').forEach(q => {
-        const t = q.firstElementChild, btn = t && t.querySelector('.be-fold-open');
-        if (!t || !btn) { q.setAttribute('data-fm', '1'); return; }
+        const t = q.firstElementChild;
+        if (!t) { q.setAttribute('data-fm', '1'); return; }
         if (!t.clientHeight) { pending = true; return; }       // 面板还没显示出来，量不到高度，稍后再量
         q.setAttribute('data-fm', '1');
-        if (q.classList.contains('open') || t.scrollHeight > t.clientHeight + 1) btn.hidden = false;
+        if (!(q.classList.contains('open') || t.scrollHeight > t.clientHeight + 1)) return;
+        // 可折叠：补「展开」按钮和折叠区（同一段文字的第 4 行起，末尾带「收起」）
+        q.classList.add('fold');
+        q.insertAdjacentHTML('beforeend', '<button class="be-note-fold be-fold-open" type="button">展开</button><div class="be-fold"><div class="be-fold-inner"><div class="be-fold-content" aria-hidden="true"></div></div></div>');
+        const c = q.querySelector('.be-fold-content');
+        c.textContent = t.textContent;
+        c.insertAdjacentHTML('beforeend', '<button class="be-note-fold be-fold-close" type="button">收起</button>');
       });
       if (pending && !again && list.isConnected) setTimeout(() => markNoteFoldable(list, true), 400);
     };
     try { (mainWin.requestAnimationFrame || setTimeout)(run); } catch (e) { run(); }
   }
-  // 弹簧位移：dur 为感知时长（秒），bounce 为回弹量，阻尼比 = 1 - bounce
-  function springAt(t, dur, bounce) {
-    const w = 2 * Math.PI / dur, z = Math.min(1, 1 - bounce);
-    if (z >= 1) return 1 - Math.exp(-w * t) * (1 + w * t);
-    const wd = w * Math.sqrt(1 - z * z);
-    return 1 - Math.exp(-z * w * t) * (Math.cos(wd * t) + (z * w / wd) * Math.sin(wd * t));
-  }
-  // 把弹簧位移采样成关键帧（交给浏览器的动画接口播放，不在每一帧用脚本改排版）
-  function springFrames(bounce, dist) {
-    let end = 0.5;                            // 感知时长 0.5 秒；余下的衰减尾部到位移小于半个像素时结束
-    while (end < 1.2 && Math.abs(1 - springAt(end, 0.5, bounce)) * dist >= 0.5) end += 0.02;
-    const n = Math.max(12, Math.round(end * 60));
-    const ps = [];
-    for (let i = 0; i <= n; i++) ps.push(i === n ? 1 : springAt(end * i / n, 0.5, bounce));
-    return { ps, dur: Math.round(end * 1000) };
-  }
-  // 列表内展开 / 收起。排版只切换一次；过程用位移和裁剪做（不触发逐帧重排）：
-  // 卡片和引文用裁剪露出 / 收起内容，卡片内外位置会变的元素各自做位移
+  // 列表内展开 / 收起：切换 .open，过渡由 CSS 完成（折叠区的 grid 行高 0fr ↔ 1fr）
   function toggleNoteFold(btn) {
-    const inner = btn.parentElement;
-    const q = inner && inner.parentElement;
-    if (!q || !inner || q._beFolding) return;
-    const id = btn.getAttribute('data-fold');
+    const q = btn.closest('.be-note-quote');
+    if (!q) return;
+    const id = q.getAttribute('data-fold');
     const opening = !q.classList.contains('open');
-    const card = q.closest('.be-note-card') || q.parentElement;
-    let reduce = false;
-    try { reduce = mainWin.matchMedia('(prefers-reduced-motion: reduce)').matches; } catch (e) {}
-    const setState = (open) => q.classList.toggle('open', open);
-    const commit = () => { if (opening) _noteOpen.add(id); else _noteOpen.delete(id); };
-    // 估算高度变化量：用来决定卡片后面要带上多少个元素
-    let est = 0;
-    if (opening) est = inner.scrollHeight - inner.clientHeight;
-    else { const lh = parseFloat(mainWin.getComputedStyle(inner).lineHeight) || 20; est = q.offsetHeight - lh * 3; }
-    if (!(est > 1) || typeof card.animate !== 'function') { setState(opening); commit(); return; }
-    // 所在的滚动容器
-    let scroller = card.parentElement;
-    while (scroller && scroller !== mainDoc.body) {
-      const oy = mainWin.getComputedStyle(scroller).overflowY;
-      if ((oy === 'auto' || oy === 'scroll') && scroller.scrollHeight > scroller.clientHeight + 1) break;
-      scroller = scroller.parentElement;
-    }
-    if (scroller === mainDoc.body) scroller = null;
-    const cb = card.getBoundingClientRect();
-    // 收起时卡片顶部已滚出可视范围：直接收起，并把卡片滚回可视范围
-    if (!opening && scroller && cb.top < scroller.getBoundingClientRect().top) {
-      setState(false); commit();
-      scroller.scrollTop += card.getBoundingClientRect().top - scroller.getBoundingClientRect().top - 8;
-      try { card.animate([{ opacity: 0.4 }, { opacity: 1 }], { duration: 200, easing: 'ease-out' }); } catch (e) {}
-      return;
-    }
-    // 位置会变的元素：卡片内引文所在各层的兄弟元素，以及卡片之后、可视范围附近的元素
-    const vh = mainWin.innerHeight || 800;
-    const movers = [];
-    for (let el = q; el && el !== card; el = el.parentElement) Array.from(el.parentElement.children).forEach(c => { if (c !== el) movers.push(c); });
-    for (let a = card, lv = 0; a && a !== scroller && a !== mainDoc.body && lv < 4; a = a.parentElement, lv++) {
-      for (let sib = a.nextElementSibling; sib; sib = sib.nextElementSibling) {
-        if (sib.getBoundingClientRect().top > vh + est + 60) break;
-        movers.push(sib);
+    if (opening) _noteOpen.add(id); else _noteOpen.delete(id);
+    const card = q.closest('.be-note-card') || q;
+    const fold = q.querySelector('.be-fold');
+    // 收起时卡片顶部已滚出可视范围：不做过渡，直接收起并把卡片滚回可视范围
+    if (!opening) {
+      let scroller = card.parentElement;
+      while (scroller && scroller !== mainDoc.body) {
+        const oy = mainWin.getComputedStyle(scroller).overflowY;
+        if ((oy === 'auto' || oy === 'scroll') && scroller.scrollHeight > scroller.clientHeight + 1) break;
+        scroller = scroller.parentElement;
+      }
+      if (scroller && scroller !== mainDoc.body && card.getBoundingClientRect().top < scroller.getBoundingClientRect().top) {
+        if (fold) fold.style.transition = 'none';
+        q.classList.remove('open');
+        scroller.scrollTop += card.getBoundingClientRect().top - scroller.getBoundingClientRect().top - 8;
+        try { card.animate([{ opacity: 0.4 }, { opacity: 1 }], { duration: 200, easing: 'ease-out' }); } catch (e) {}
+        setTimeout(() => { if (fold) fold.style.transition = ''; }, 50);
+        return;
       }
     }
-    const before = movers.map(m => m.getBoundingClientRect().top);
-    const hQ0 = q.offsetHeight;
-    setState(opening);
-    const after = movers.map(m => m.getBoundingClientRect().top);
-    const hQ1 = q.offsetHeight;
-    const dCard = Math.abs(card.getBoundingClientRect().height - cb.height);
-    const hC = opening ? hQ0 : hQ1, hF = opening ? hQ1 : hQ0;
-    commit();
-    if (!(hF > hC + 1)) return;
-    if (!opening) setState(true);             // 收起：过程中保持展开时的排版，结束时一次切换
-    q._beFolding = true;
-    const anims = [];
-    let done = false;
-    const finish = () => {
-      if (done) return;
-      done = true;
-      q._beFolding = false;
-      if (!opening) setState(false);
-      anims.forEach(x => { try { x.cancel(); } catch (e) {} });
-    };
-    // 过程中始终是展开时的排版（文字不重排），3 行以下的内容由裁剪露出 / 收起
-    if (reduce) { try { anims.push(q.animate([{ opacity: 0.4 }, { opacity: 1 }], { duration: 200, easing: 'ease-out' })); } catch (e) {} setTimeout(finish, 210); return; }
-    const { ps, dur } = springFrames(opening ? 0.15 : 0, hF - hC);
-    const k = (p) => opening ? 1 - p : p;     // 距「展开时的排版」还差多少（1 = 折叠的样子，0 = 展开的样子）
-    const opt = { duration: dur, easing: 'linear', fill: 'forwards' };
-    const radius = mainWin.getComputedStyle(card).borderRadius || '0px';
-    try {
-      anims.push(card.animate(ps.map(p => ({ clipPath: `inset(0 0 ${Math.max(0, dCard * k(p)).toFixed(2)}px 0 round ${radius})` })), opt));
-      anims.push(q.animate(ps.map(p => ({ clipPath: `inset(0 0 ${Math.max(0, (hF - hC) * k(p)).toFixed(2)}px 0)` })), opt));
-      movers.forEach((m, i) => {
-        const d = opening ? before[i] - after[i] : after[i] - before[i];   // 相对展开排版的位移，负数为向上
-        if (Math.abs(d) < 0.5) return;
-        anims.push(m.animate(ps.map(p => ({ transform: `translateY(${(d * k(p)).toFixed(2)}px)` })), opt));
-      });
-      anims[anims.length - 1].onfinish = finish;
-    } catch (e) { finish(); return; }
-    setTimeout(finish, dur + 150);
+    markTypoDragging(720);
+    q.classList.toggle('open', opening);
   }
   function openExcerptModal(text, opts = {}) {
     currentThoughtText = opts.thoughtText || '';
@@ -11425,7 +11418,7 @@ $(() => {
               <div class="be-font-custom-row ${active?'active':''}" data-k="${fid}">
                 <span class="be-tpl-custom-name" style="font-family:${escapeHtml(f.fontFamily || 'inherit')};">${escapeHtml(f.name || '未命名')}</span>
                 <button data-fedit="${f.id}" title="重命名"><i class="fa-solid fa-pen"></i></button>
-                <button data-fdel="${f.id}" title="删除">×</button>
+                <button data-fdel="${f.id}" title="删除"><i class="fa-solid fa-xmark"></i></button>
               </div>
             `;
           }).join('')}
@@ -13134,12 +13127,14 @@ $(() => {
           </div>
           <div class="be-row">
             <label style="flex:1;">打码形式</label>
+            <button type="button" class="be-mini-btn" id="be-mkc-add">新建样式</button>
             <button type="button" class="be-mini-btn ${_mkManage ? 'active' : ''}" id="be-mks-manage">${_mkManage ? '完成' : '整理'}</button>
           </div>
           ${_mkManage
             ? `<div class="be-tl-list be-fb-list" id="be-mks-list">${maskOrgRowsHtml()}</div>
           ${hint('拖动手柄调整顺序。隐藏的形式不列入选择栏，正在使用的除外。内置形式不可删除。')}`
-            : `<div class="be-radio-group be-radio-scroll" id="be-mask-style-group">${maskStyleRows(maskStyleValid(settings.maskStyle) ? settings.maskStyle : 'block', 'data-v', false)}</div>`}
+            : `<div class="be-radio-group be-radio-scroll" id="be-mask-style-group">${maskStyleRows(maskStyleValid(settings.maskStyle) ? settings.maskStyle : 'block', 'data-v', false)}</div>
+          <div class="be-mask-pv" id="be-mask-pv">${maskPreviewHtml(settings.maskStyle)}</div>`}
           <div class="be-row be-row-stack" id="be-mask-char-row" ${settings.maskStyle === 'custom' ? '' : 'hidden'}>
             ${textInput('be-mask-char-in', settings.maskCustomChar, '例如 ✕ ※ ＊ ▩')}
           </div>
@@ -13147,8 +13142,7 @@ $(() => {
             ${textInput('be-mask-text-in', settings.maskCustomText, '替换为的文字。留空时：用户名替换为 user，角色名替换为 char')}
             ${hint('「文字」形式把整个词替换为指定文字。点击上方的词可为每个词单独填写替换内容。')}
           </div>
-          <div class="be-row"><button class="be-btn" id="be-mkc-add">新建样式</button></div>
-          ${hint('以字符和 CSS 声明定义打码外观，保存后列入打码形式。在「整理」中可排序、隐藏、编辑、删除。')}
+          ${hint('「新建样式」以字符和 CSS 声明定义打码外观，保存后列入打码形式。在「整理」中可排序、隐藏、编辑、删除。')}
         </div>
       </div>
       ` : ''}
@@ -13183,16 +13177,6 @@ $(() => {
         </div>
         ${hint(_hlManage ? '拖动手柄调整样式在划线工具条中的顺序。隐藏的样式不列入工具条，已有划线不受影响。内置样式不可删除。'
                          : '点击样式，将其设为新建划线的默认样式。自定义样式以 CSS 声明定义，可导入、导出。')}
-        <div class="be-row">
-          <label style="flex:1;">下划线颜色</label>
-          <input type="color" id="be-color-underline" value="${escapeHtml(settings.underlineColor || '#c9a76a')}">
-          <button class="be-btn" id="be-color-underline-reset" style="padding:3px 8px;font-size:11px;">还原</button>
-        </div>
-        <div class="be-row">
-          <label style="flex:1;">荧光笔颜色</label>
-          <input type="color" id="be-color-marker" value="${escapeHtml(settings.markerColor || '#ffdc6e')}">
-          <button class="be-btn" id="be-color-marker-reset" style="padding:3px 8px;font-size:11px;">还原</button>
-        </div>
         <div class="be-row">
           <label style="flex:1;">想法虚线颜色（只写想法没划线时）</label>
           <input type="color" id="be-color-thought" value="${escapeHtml(settings.thoughtLineColor || '#ffdc6e')}">
@@ -13613,15 +13597,6 @@ $(() => {
         body.querySelectorAll('#be-hl-group .be-radio-opt').forEach(b => b.classList.toggle('active', b === btn));
       });
     });
-    body.querySelector('#be-color-underline')?.addEventListener('input', e => {
-      settings.underlineColor = e.target.value;
-      saveSettings(settings);
-      refreshStyle();
-    });
-    body.querySelector('#be-color-underline-reset')?.addEventListener('click', () => {
-      settings.underlineColor = DEFAULT_SETTINGS.underlineColor;
-      saveSettings(settings); refreshStyle(); renderSettings();
-    });
     body.querySelectorAll('#be-panel-home-group .be-radio-opt').forEach(btn => {
       btn.addEventListener('click', () => {
         settings.panelHome = btn.getAttribute('data-v');
@@ -13695,14 +13670,6 @@ $(() => {
       settings.creatorMode = e.target.checked;
       saveSettings(settings);
       renderSettings();
-    });
-    body.querySelector('#be-color-marker')?.addEventListener('input', e => {
-      settings.markerColor = e.target.value;
-      saveSettings(settings); refreshStyle();
-    });
-    body.querySelector('#be-color-marker-reset')?.addEventListener('click', () => {
-      settings.markerColor = DEFAULT_SETTINGS.markerColor;
-      saveSettings(settings); refreshStyle(); renderSettings();
     });
     body.querySelector('#be-color-thought')?.addEventListener('input', e => {
       settings.thoughtLineColor = e.target.value;
@@ -13909,6 +13876,9 @@ $(() => {
       if (what === 'extra') { const inp = body.querySelector('#be-mask-extra'); if (inp) inp.value = settings.maskExtra || ''; }
       refreshCard();
     });
+    body.querySelectorAll('#be-mask-char-in, #be-mask-text-in').forEach(inp => inp.addEventListener('input', () => {
+      setTimeout(() => { const pv = body.querySelector('#be-mask-pv'); if (pv) pv.innerHTML = maskPreviewHtml(settings.maskStyle); }, 0);
+    }));
     body.querySelector('#be-mask-char-in')?.addEventListener('input', e => {
       settings.maskCustomChar = e.target.value;
       saveSettings(settings);
@@ -13921,6 +13891,7 @@ $(() => {
         body.querySelectorAll('#be-mask-style-group [data-v]').forEach(b => b.classList.toggle('active', b === btn));
         body.querySelector('#be-mask-char-row').hidden = settings.maskStyle !== 'custom';
         const tr = body.querySelector('#be-mask-text-row'); if (tr) tr.hidden = settings.maskStyle !== 'text';
+        const pv = body.querySelector('#be-mask-pv'); if (pv) pv.innerHTML = maskPreviewHtml(settings.maskStyle);
         refreshCard();
       });
     });
@@ -14259,7 +14230,7 @@ $(() => {
               <div class="be-note-body">
                 ${it.merged ? `<div class="be-note-merged-tag">合并 · ${it.mergedCount || ''} 段</div>` : ''}
                 ${ths.length ? `<div class="be-note-thought-text">${escapeHtml(ths[0].text)}</div>` : ''}
-                <div class="be-note-quote ${ths.length ? '' : 'plain'} ${_noteOpen.has(it.id) ? 'open' : ''}"><div class="be-note-qt"><button class="be-note-fold be-fold-open" type="button" data-fold="${it.id}" hidden>展开</button>${escapeHtml(noteParas(it.text).join('\n'))}<button class="be-note-fold be-fold-close" type="button" data-fold="${it.id}">收起</button></div></div>
+                <div class="be-note-quote ${ths.length ? '' : 'plain'} ${_noteOpen.has(it.id) ? 'open' : ''}" data-fold="${it.id}"><div class="be-note-qt">${escapeHtml(noteParas(it.text).join('\n'))}</div></div>
                 ${ths.length > 1 ? `<div class="be-note-more">+${ths.length - 1} 条想法</div>` : ''}
                 <div class="be-note-foot">
                   <span class="be-note-time">${formatDateTime(it.ts)}${noteLocationText(it, false) ? ' · ' + escapeHtml(noteLocationText(it, false)) : ''}</span>
