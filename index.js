@@ -79,6 +79,7 @@ $(() => {
     lastColor: '',                 // 上次实际用的划线颜色（空=用 style 对应的默认色）
     saveMode: 'download',          // 保存图片方式：download 下载文件 / popup 弹图长按保存（部分内嵌浏览器不支持下载时用）
     keepDelLine: false,            // 书摘卡片是否保留原文的删除线（del/s 划掉效果）
+    noQuoteIndent: false,          // 书摘卡片正文取消首行缩进（段落顶格显示）
     keepItalic: false,             // 书摘卡片是否保留原文的斜体（酒馆把 *……* 渲染成的 em / i）
     srcGroupOpen: '',              // 编辑出处上次展开的分组（info / wm / mask / other），'' 为全部收起
     mergeEnabled: true,            // 划线合并：点划线可加入合并篮子 + 悬浮篮子入口（v1.4.0 起默认开，老用户已保存的选择不受影响）
@@ -3119,8 +3120,9 @@ $(() => {
     #be-viewer-mask.open { display: block; }
     #be-viewer {
       position: absolute;
-      left: 50%; transform: translate(-50%, -50%);
-      top: 50%;
+      /* 居中不用 transform：弹入动效的缩放会连同居中位移一起缩放，看起来像从右下角出来 */
+      left: 0; right: 0; top: 0; bottom: 0; margin: auto;
+      height: fit-content;
       width: calc(100% - 16px); max-width: 640px;
       max-height: 80dvh; overflow-y: auto;
       background: var(--be-panel-bg);
@@ -5005,12 +5007,15 @@ $(() => {
       background: var(--be-panel-row-bg);
       pointer-events: none; z-index: -1;
     }
+    .be-ct-clip, .be-ct-keep { position: absolute; left: 0; top: 0; width: 100%; height: 100%; }
+    .be-ct-clip { overflow: hidden; }
+    .be-ct-layer.be-ct-real { pointer-events: auto; }
     .be-char-card.be-ct-ghost {
       position: absolute; margin: 0; box-sizing: border-box;
       background: transparent; transition: none; pointer-events: none;
     }
     .be-ct-ghost .be-char-avatar, .be-ct-ghost .be-char-name { visibility: hidden; }
-    #be-panel.be-ct-hide > :not(.be-ct-layer):not(.be-ct-tint):not(.be-ct-ghost) { visibility: hidden; }
+    #be-panel.be-ct-hide > :not(.be-ct-layer):not(.be-ct-clip):not(.be-ct-ghost) { visibility: hidden; }
     .be-filter-btn {
       background: transparent;
       border: 1px solid var(--be-panel-input-border);
@@ -5410,6 +5415,8 @@ $(() => {
     @keyframes be-sheet-up { from { opacity: 0; translate: 0 var(--be-enter-y); filter: blur(var(--be-enter-blur)); } to { opacity: 1; translate: 0 0; filter: blur(0); } }
     @keyframes be-panel-in { from { opacity: 0; translate: 0 var(--be-enter-y); scale: var(--be-enter-s); } to { opacity: 1; translate: 0 0; scale: 1; } }
     @keyframes be-dim-in { from { opacity: 0; } to { opacity: 1; } }
+    @keyframes be-dim-out { from { opacity: 1; } to { opacity: 0; } }
+    #be-viewer-mask.open.be-vw-out { animation: be-dim-out 0.15s var(--be-out) forwards; pointer-events: none; }
     @keyframes be-item-in { from { opacity: 0; translate: 0 var(--be-pop-y); } to { opacity: 1; translate: 0 0; } }
     /* 打开：浮动条、小菜单、取色器 */
     /* 浮动条「跟随酒馆主题」时会带上酒馆下拉框的背景模糊：只做缩放位移，不做透明度 */
@@ -8549,7 +8556,16 @@ $(() => {
     }
     detectAndApplyTheme();
     renderHighlightViewer(noteId);
+    mask.classList.remove('be-vw-out');
     mask.classList.add('open');
+  }
+  // 点笔记弹出的框 → 书摘界面：框淡出约 150ms，期间书摘卡片已在下面弹入，中间没有空白帧
+  function fadeOutViewer(mask) {
+    mask.classList.add('be-vw-out');
+    setTimeout(() => {
+      if (!mask.classList.contains('be-vw-out')) return;      // 期间又被打开
+      mask.classList.remove('open', 'be-vw-out');
+    }, 170);
   }
   function renderHighlightViewer(noteId) {
     const mask = mainDoc.getElementById('be-viewer-mask');
@@ -8598,7 +8614,7 @@ $(() => {
           openThoughtEditor(noteId, note.text, null);
         } else if (act === 'excerpt') {
           lastText = note.text;
-          mask.classList.remove('open');
+          fadeOutViewer(mask);
           useNoteCtx(note);
           openExcerptModal(note.text, note.rich ? { richText: note.rich } : {});
         } else if (act === 'del') {
@@ -8625,7 +8641,7 @@ $(() => {
         const tid = b.getAttribute('data-share-tid');
         const t = (note.thoughts || []).find(x => x.id === tid);
         if (!t) return;
-        mask.classList.remove('open');
+        fadeOutViewer(mask);
         lastText = note.text;
         useNoteCtx(note);
         openExcerptModal(note.text, { thoughtText: t.text || '', ...(note.rich ? { richText: note.rich } : {}) });
@@ -8942,7 +8958,8 @@ $(() => {
     });
   }
 
-  function openSourceEditor() {
+  // prebuildOnly === true：只把对话框建好放进页面、不打开（书摘界面打开后空闲时调用，第一次点「编辑出处」不再现建）
+  function openSourceEditor(prebuildOnly) {
     let mask = mainDoc.getElementById('be-source-mask');
     // 非本脚本实例创建的弹窗（旧版本/旧 iframe 残留）一律拆掉重建。
     // v1.2.12 起用 data-be-gen 实例标记代替旧的 SCHEMA_PROBE 探针：改 schema 不再需要手动换探针，
@@ -9079,6 +9096,10 @@ $(() => {
                 <input type="checkbox" id="be-src-keepitalic">
                 <label for="be-src-keepitalic">保留原文斜体（*……* 显示为斜体）</label>
               </div>
+              <div class="be-src-row">
+                <input type="checkbox" id="be-src-noindent">
+                <label for="be-src-noindent">取消首行缩进（正文段落顶格显示）</label>
+              </div>
               <div class="be-src-field">
                 <label>保存图片方式（下载没反应时换「弹图长按」）</label>
                 <div class="be-radio-group" id="be-src-savemode">
@@ -9138,9 +9159,10 @@ $(() => {
       mask.querySelector('#be-source-box').addEventListener('input', () => updateSourceSummaries(mask));
       mask.querySelector('#be-source-box').addEventListener('change', () => updateSourceSummaries(mask));
       mask.querySelector('#be-source-box').addEventListener('click', (e) => { if (e.target.closest('.be-radio-opt')) setTimeout(() => updateSourceSummaries(mask), 0); });
-    } else if (mask.parentNode !== mainDoc.body || mask.nextSibling) {
+    } else if (prebuildOnly !== true && (mask.parentNode !== mainDoc.body || mask.nextSibling)) {
       mainDoc.body.appendChild(mask);
     }
+    if (prebuildOnly === true) return;
     detectAndApplyTheme();
     mask.querySelectorAll('.be-combo-list').forEach(l => { l.hidden = true; });
     mask.querySelectorAll('.be-combo').forEach(c => c.classList.remove('open'));
@@ -9168,6 +9190,7 @@ $(() => {
     mask.querySelector('#be-src-mask-obj-char').checked = !!settings.maskChar;
     mask.querySelector('#be-src-keepdel').checked = !!settings.keepDelLine;
     mask.querySelector('#be-src-keepitalic').checked = !!settings.keepItalic;
+    mask.querySelector('#be-src-noindent').checked = !!settings.noQuoteIndent;
     mask.querySelector('#be-src-mask-chips')._beRender?.();
     mask.querySelectorAll('.be-src-group').forEach(g => {
       const b = g.querySelector('.be-src-gbody');
@@ -9310,6 +9333,7 @@ $(() => {
       settings.maskSource = mask.querySelector('#be-src-mask-source').checked;
       settings.keepDelLine = mask.querySelector('#be-src-keepdel').checked;
       settings.keepItalic = mask.querySelector('#be-src-keepitalic').checked;
+      settings.noQuoteIndent = mask.querySelector('#be-src-noindent').checked;
       saveSettings(settings);
       close();
       if (mainDoc.getElementById('be-card')) renderCard(lastText);
@@ -9612,12 +9636,20 @@ $(() => {
   function markNoteFoldable(list, again) {
     const run = () => {
       let pending = false;
-      list.querySelectorAll('.be-note-quote:not([data-fm])').forEach(q => {
+      // 先把所有条目量完，再统一改动（读和写交替会让浏览器每条都重新排版一次）
+      const qs = Array.from(list.querySelectorAll('.be-note-quote:not([data-fm])'));
+      const kinds = qs.map(q => {
         const t = q.firstElementChild;
-        if (!t) { q.setAttribute('data-fm', '1'); return; }
-        if (!t.clientHeight) { pending = true; return; }       // 面板还没显示出来，量不到高度，稍后再量
+        if (!t) return 'none';
+        const h = t.clientHeight;
+        if (!h) return 'wait';                                  // 面板还没显示出来，量不到高度，稍后再量
+        return (q.classList.contains('open') || t.scrollHeight > h + 1) ? 'fold' : 'plain';
+      });
+      qs.forEach((q, i) => {
+        const t = q.firstElementChild;
+        if (kinds[i] === 'wait') { pending = true; return; }
         q.setAttribute('data-fm', '1');
-        if (!(q.classList.contains('open') || t.scrollHeight > t.clientHeight + 1)) return;
+        if (kinds[i] !== 'fold') return;
         // 可折叠：补「展开」按钮和折叠区（同一段文字的第 4 行起，末尾带「收起」）
         q.classList.add('fold');
         q.insertAdjacentHTML('beforeend', '<button class="be-note-fold be-fold-open" type="button">展开</button><div class="be-fold"><div class="be-fold-inner"><div class="be-fold-content" aria-hidden="true"></div></div></div>');
@@ -9640,8 +9672,9 @@ $(() => {
     const fold = q.querySelector('.be-fold');
     // 收起时卡片顶部已滚出可视范围：不做过渡，直接收起并把卡片滚回可视范围
     if (!opening) {
-      let scroller = card.parentElement;
-      while (scroller && scroller !== mainDoc.body) {
+      let scroller = card.closest('#be-char-body');
+      if (!scroller) scroller = card.parentElement;
+      while (scroller && scroller.id !== 'be-char-body' && scroller !== mainDoc.body) {
         const oy = mainWin.getComputedStyle(scroller).overflowY;
         if ((oy === 'auto' || oy === 'scroll') && scroller.scrollHeight > scroller.clientHeight + 1) break;
         scroller = scroller.parentElement;
@@ -9677,6 +9710,11 @@ $(() => {
     renderCard(text);
     if (currentEditable) toast('可直接点击文字进行修改，例如调整连接词', 'info');
     warmupForSave().catch(() => {});
+    // 「编辑出处」对话框在空闲时预先建好
+    setTimeout(() => {
+      const go = () => { try { if (mainDoc.getElementById('be-mask')?.classList.contains('open')) openSourceEditor(true); } catch (e) {} };
+      if (mainWin.requestIdleCallback) mainWin.requestIdleCallback(go, { timeout: 2000 }); else go();
+    }, 900);
   }
 
   // 单条书摘默认只读展示；点"编辑正文"手动开关，避免默认可编辑时不小心碰到光标误改内容。
@@ -9800,7 +9838,8 @@ $(() => {
   function quoteHtml(text) {
     const paras = String(text || '').split(/\n+/).map(s => s.trim()).filter(Boolean);
     if (!paras.length) return '';
-    return paras.map(p => `<p>${quoteParaHtml(p)}</p>`).join('');
+    const pTag = settings.noQuoteIndent ? '<p style="text-indent:0">' : '<p>';
+    return paras.map(p => `${pTag}${quoteParaHtml(p)}</p>`).join('');
   }
 
   // 想法书摘模式：当前激活的想法文本
@@ -13128,6 +13167,10 @@ $(() => {
           <label style="flex:1;">保留原文斜体（*……*）</label>
           ${toggleHtml('be-keepitalic', !!settings.keepItalic)}
         </div>
+        <div class="be-row">
+          <label style="flex:1;">取消正文首行缩进</label>
+          ${toggleHtml('be-noindent', !!settings.noQuoteIndent)}
+        </div>
         <div class="be-row" style="margin-top:4px;"><label style="flex:1;">预览中换图</label></div>
         <div class="be-row">
           <div class="be-radio-group" id="be-lay-imgmode" style="width:100%;">
@@ -13892,6 +13935,11 @@ $(() => {
       saveSettings(settings);
       refreshCard();
     });
+    body.querySelector('#be-noindent')?.addEventListener('change', e => {
+      settings.noQuoteIndent = e.target.checked;
+      saveSettings(settings);
+      refreshCard();
+    });
     // 打码
     const maskToggle = (sel, field) => body.querySelector(sel)?.addEventListener('change', e => {
       settings[field] = e.target.checked;
@@ -14142,7 +14190,8 @@ $(() => {
 
   // ===== 笔记本总览 ↔ 角色页：条目放大转场 =====
   // 被点的条目从原位展开成整页，其余内容被它的上下边缘推出并淡出；头像和名字连续移到页面顶部，
-  // 笔记依次上浮淡入。只动 transform / clip-path / opacity，不逐帧排版。返回时反向；进行中点返回则原路退回。
+  // 笔记依次上浮淡入。动画只含 transform / opacity（含其他属性时整段动画会退回主线程，页面繁忙时停顿）。
+  // 返回时反向；进行中点返回则原路退回。
   let _listScrollTop = 0;     // 进入角色页前总览列表的滚动位置，返回时还原
   let _charTrans = null;      // 进行中的转场
   const _springCache = {};
@@ -14168,7 +14217,7 @@ $(() => {
     const r = el.getBoundingClientRect();
     return { x: (r.left - pr.left) / s - panel.clientLeft, y: (r.top - pr.top) / s - panel.clientTop, w: r.width / s, h: r.height / s };
   }
-  const CT_TEMP = ['be-ct-layer', 'be-ct-tint', 'be-ct-ghost'];
+  const CT_TEMP = ['be-ct-layer', 'be-ct-clip', 'be-ct-ghost'];
   const ctIsTemp = el => CT_TEMP.some(c => el.classList.contains(c));
   // 面板当前内容的画面副本（去掉 id，不接收点击）
   function ctSnapshot(panel) {
@@ -14243,8 +14292,31 @@ $(() => {
     listA.style.clipPath = `inset(0px 0px ${PH - c.y}px 0px)`;
     listB.style.clipPath = `inset(${c.y + c.h}px 0px 0px 0px)`;
     Object.assign(ghost.style, { left: c.x + 'px', top: c.y + 'px', width: c.w + 'px', height: c.h + 'px' });
-    panel.appendChild(tint);
-    if (charLayer) ctAttach(panel, charLayer);
+    // 外框：四层与面板同样大小的裁剪框，各管条目的一个角，各自平移到位；每层里面再反向平移抵消，
+    // 内容位置不动。裁剪框的大小和圆角不变，动画只有位移。
+    // 进入时装的是真实的角色页内容（结束后放回面板），返回时装的是角色页的画面副本
+    let holder = charLayer;
+    if (!holder) {
+      holder = mainDoc.createElement('div');
+      holder.className = 'be-ct-layer be-ct-real';
+    }
+    const insR = W - c.x - c.w, insB = PH - c.y - c.h;
+    const clipParts = [];
+    let clipOuter = null, clipInner = null;
+    [[c.x, c.y], [-insR, -insB], [-insR, c.y], [c.x, -insB]].forEach(([dx, dy]) => {
+      const w = mainDoc.createElement('div'), k = mainDoc.createElement('div');
+      w.className = 'be-ct-clip'; k.className = 'be-ct-keep';
+      w.style.borderRadius = L.cr + 'px';
+      w.appendChild(k);
+      if (clipInner) clipInner.appendChild(w); else clipOuter = w;
+      clipInner = k;
+      clipParts.push([w, k, dx, dy]);
+    });
+    clipInner.appendChild(holder);
+    panel.appendChild(clipOuter);
+    if (charLayer) charLayer._scrolls.forEach(([cl, top]) => { cl.style.overflow = 'hidden'; cl.scrollTop = top; });
+    else realKids.forEach(el => holder.appendChild(el));
+    holder.appendChild(tint);
     ctAttach(panel, listA); ctAttach(panel, listB);
     panel.appendChild(ghost);
     if (!toChar) panel.classList.add('be-ct-hide');
@@ -14261,23 +14333,20 @@ $(() => {
       anims.push(a);
       return a;
     };
-    const full = { x: 0, y: 0, w: W, h: PH };
-    const fList = { x: c.x, y: c.y, w: c.w, h: c.h, r: L.cr }, fChar = { x: 0, y: 0, w: W, h: PH, r: 0 };
-    const insetOf = (t, f) => `inset(${f.y - t.y}px ${(t.x + t.w) - (f.x + f.w)}px ${(t.y + t.h) - (f.y + f.h)}px ${f.x - t.x}px round ${f.r}px)`;
     // 进入：外框用较快的一组，头像文字用较慢的一组；返回时对调，头像文字先回到条目位置，不会被收拢的外框裁掉
     const FS = toChar ? A : B, TS = toChar ? B : A;
     const frameOpt = { duration: FS.dur, easing: FS.easing };
     const textOpt = { duration: TS.dur, easing: TS.easing };
     // 外框：角色页内容被裁成条目大小，再展开到整页
     const roots = toChar ? realKids : [charLayer];
+    clipParts.forEach(([w, k, dx, dy]) => {
+      an(w, { transform: `translate(${dx}px, ${dy}px)` }, { transform: 'translate(0px, 0px)' }, frameOpt);
+      an(k, { transform: `translate(${-dx}px, ${-dy}px)` }, { transform: 'translate(0px, 0px)' }, frameOpt);
+    });
     // 进入时头像会略微冲过终点：真实的滚动容器先不裁剪内容，结束后还原
     const realBody = toChar ? realKids.find(el => el.classList.contains('be-p-body')) : null;
     if (realBody) { realBody.style.minHeight = '0'; realBody.style.overflow = 'visible'; }
-    roots.forEach(el => {
-      const t = el === charLayer ? full : ctRect(panel, el);
-      an(el, { clipPath: insetOf(t, fList) }, { clipPath: insetOf(t, fChar) }, frameOpt);
-    });
-    an(tint, { clipPath: insetOf(full, fList), opacity: 1 }, { clipPath: insetOf(full, fChar), opacity: 0 }, frameOpt);
+    an(tint, { opacity: 1 }, { opacity: 0 }, frameOpt);
     // 其余条目和标题：被外框的上下边缘推出去，同时变淡
     an(listA, { transform: 'translateY(0px)', opacity: 1 }, { transform: `translateY(${-c.y}px)`, opacity: 0 }, frameOpt);
     an(listB, { transform: 'translateY(0px)', opacity: 1 }, { transform: `translateY(${PH - c.y - c.h}px)`, opacity: 0 }, frameOpt);
@@ -14286,8 +14355,8 @@ $(() => {
     const av = q('.be-char-hero-avatar')[0], nm = q('.be-char-title')[0];
     const sa = L.a.w / H.a.w, sn = L.fs / H.fs;
     av.style.transformOrigin = nm.style.transformOrigin = '0 0';
-    an(av, { transform: `translate(${L.a.x - H.a.x}px, ${L.a.y - H.a.y}px) scale(${sa})`, borderRadius: (L.ar / sa) + 'px' },
-      { transform: 'translate(0px, 0px) scale(1)', borderRadius: H.ar + 'px' }, textOpt);
+    // 头像圆角不参与动画：起步时直接是角色页的圆角（按比例缩小后与条目里的相差约 2px）
+    an(av, { transform: `translate(${L.a.x - H.a.x}px, ${L.a.y - H.a.y}px) scale(${sa})` }, { transform: 'translate(0px, 0px) scale(1)' }, textOpt);
     an(nm, { transform: `translate(${L.n.x - H.n.x}px, ${L.n.y - H.n.y}px) scale(${sn})` }, { transform: 'translate(0px, 0px) scale(1)' }, textOpt);
     // 条目里的笔记数和日期：跟着名字移动并淡出
     an(ghost, { transform: 'translate(0px, 0px)' }, { transform: `translate(${H.n.x - L.n.x}px, ${H.n.y - L.n.y}px)` }, textOpt);
@@ -14317,7 +14386,13 @@ $(() => {
       mainWin.clearTimeout(guard);
       if (_charTrans === st) _charTrans = null;
       anims.forEach(a => { try { a.cancel(); } catch (e) {} });
-      [tint, listA, listB, charLayer, ghost].forEach(n => { if (n) { try { n.remove(); } catch (e) {} } });
+      // 真实的角色页内容放回面板（期间面板被别处重新渲染过则不放回）
+      if (!charLayer && holder.isConnected && clipOuter.parentNode === panel) {
+        const top = realBody ? realBody.scrollTop : 0;
+        realKids.forEach(el => panel.insertBefore(el, clipOuter));
+        if (realBody) realBody.scrollTop = top;
+      }
+      [clipOuter, listA, listB, ghost].forEach(n => { if (n) { try { n.remove(); } catch (e) {} } });
       panel.classList.remove('be-ct-hide');
       av.style.transformOrigin = nm.style.transformOrigin = '';
       if (realBody) { realBody.style.minHeight = ''; realBody.style.overflow = ''; }
