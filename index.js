@@ -2299,7 +2299,26 @@ $(() => {
     }
     return mes;
   }
+  // 收藏的回复：当前显示的不是收藏的那个回复版本时不跳转，只说明两者各是第几个
+  async function jumpToFav(note) {
+    const mesId = parseInt(note.msgId);
+    const chat = stContext()?.chat;
+    const m = Array.isArray(chat) ? chat[mesId] : null;
+    if (!m) { toast(`当前聊天中找不到第 ${mesId + 1} 楼，可能已被删除`, 'warning'); return; }
+    const cur = Number.isInteger(m.swipe_id) ? m.swipe_id : 0;
+    const saved = Number.isInteger(note.swipeId) ? note.swipeId : 0;
+    if (cur !== saved) { toast(`收藏的是第 ${mesId + 1} 楼的第 ${saved + 1} 个回复，当前显示的是第 ${cur + 1} 个`, 'info'); return; }
+    closePanel();
+    mainDoc.getElementById('be-viewer-mask')?.classList.remove('open');
+    const mes = await scrollToMes(mesId);
+    if (!mes) { toast(`未能定位到第 ${mesId + 1} 楼`, 'warning'); return; }
+    scrollInto(mes, 'start', true);
+    await waitScrollStill();
+    const t = mes.querySelector('.mes_text');
+    if (t) { t.classList.remove('be-jump-flash'); void t.offsetWidth; t.classList.add('be-jump-flash'); setTimeout(() => t.classList.remove('be-jump-flash'), 900); }
+  }
   async function jumpToFloor(note, key, allowRelocate) {
+    if (note.type === 'fav') return jumpToFav(note);
     const mesId = parseInt(note.msgId);
     const chat = stContext()?.chat;
     closePanel();
@@ -5480,7 +5499,9 @@ $(() => {
     .be-import-tpl-mask.open > .be-import-tpl-box, #be-thought-mask.open #be-thought-box, #be-source-mask.open #be-source-box, #be-viewer-mask.open #be-viewer, .be-lay-askbox { animation: be-box-in var(--be-enter-dur) var(--be-enter-ease); }
     /* 书摘弹窗的遮罩带背景模糊：不做淡入淡出（Chromium 在透明度动画期间会丢掉模糊、结束再补上；
        从笔记查看器进来时，查看器的暗色遮罩瞬间消失、这层再从透明淡入，中间会先亮一下）。只让弹窗本身弹入。 */
-    #be-mask.open #be-modal { animation: be-box-in var(--be-enter-dur) var(--be-enter-ease); }
+    /* 书摘界面弹入不带模糊滤镜：卡片很长时每帧要重画的面积大，部分美化下背景会闪（用户反馈） */
+    @keyframes be-modal-in { from { opacity: 0; scale: var(--be-enter-s); translate: 0 var(--be-enter-y); } to { opacity: 1; scale: 1; translate: 0 0; } }
+    #be-mask.open #be-modal { animation: be-modal-in var(--be-enter-dur) var(--be-enter-ease); }
     /* 书摘面板打开不做动效：面板带背景模糊，对它做透明度动画时 Chromium 会先丢掉模糊、结束再补上；
        让内容淡入则会先出现一大块空的模糊面板（聊天页背后内容多时像闪一下）。所以直接显示。 */
     /* 底部面板 */
@@ -5590,6 +5611,8 @@ $(() => {
     }
     .be-note-icon.is-line { color: var(--be-accent); }
     .be-note-icon.is-thought { color: var(--be-marker); }
+    .be-note-icon.is-fav { color: var(--be-accent); font-size: 12px; }
+    .mes_text.be-jump-flash { animation: beJumpFlash 0.8s ease-in-out 1; }
     .be-note-icon .be-icon-A {
       font-size: 14px; font-weight: 700;
       font-family: -apple-system, "Helvetica Neue", Arial, sans-serif;
@@ -5720,7 +5743,7 @@ $(() => {
       color: var(--be-panel-fg);
     }
     .be-filter-kinds {
-      display: grid; grid-template-columns: repeat(2, 1fr);
+      display: grid; grid-template-columns: repeat(3, 1fr);
       gap: 10px; margin-bottom: 18px;
     }
     .be-filter-kind {
@@ -8068,7 +8091,65 @@ $(() => {
     try { restoreHighlightsInner(); }
     catch (e) { console.warn('[BookExcerpt] restoreHighlights failed:', e); }
     try { restoreReaders(); } catch (e) {}
+    try { syncFavButtons(); } catch (e) {}
     scanForStatusBarFrames(); // 同一批触发时机顺带扫一遍新出现的状态栏 iframe（消息渲染/切聊天/DOM 变化）
+  }
+  // ---------- 收藏回复 ----------
+  // 每条角色回复右上角「…」展开的那排按钮里加一个星形按钮：收藏当前显示的这个回复版本（存全文），再点取消。
+  // 条目类型 'fav'，和划线存在同一份笔记数据里；不在正文里画线，不进随机回顾
+  function favOf(items, chatId, msgId, swipeId) {
+    return (items || []).find(it => it.type === 'fav' && String(it.msgId) === String(msgId)
+      && (Number.isInteger(it.swipeId) ? it.swipeId : 0) === swipeId && (!it.chatId || !chatId || it.chatId === chatId));
+  }
+  function favSwipeOf(mesId) {
+    const m = (stContext()?.chat || [])[mesId];
+    return m && Number.isInteger(m.swipe_id) ? m.swipe_id : 0;
+  }
+  function syncFavButtons() {
+    const chatEl = mainDoc.getElementById('chat');
+    if (!chatEl) return;
+    const ctx = getStContext();
+    const items = (loadNotes()[ctx.charKey] || {}).items || [];
+    chatEl.querySelectorAll('.mes').forEach(mes => {
+      const box = mes.querySelector('.extraMesButtons');
+      if (!box || mes.getAttribute('is_user') === 'true' || mes.getAttribute('is_system') === 'true') return;
+      let btn = box.querySelector('.be-fav-btn');
+      if (btn && isStaleGen(btn)) { btn.remove(); btn = null; }   // 旧脚本实例留下的：监听器已失效
+      if (!btn) {
+        btn = stampGen(mainDoc.createElement('div'));
+        btn.className = 'mes_button be-fav-btn fa-regular fa-star';
+        btn.addEventListener('click', e => { e.stopPropagation(); toggleFav(mes); });
+        box.appendChild(btn);
+      }
+      const mid = mes.getAttribute('mesid');
+      const on = !!favOf(items, ctx.chatId, mid, favSwipeOf(mid));
+      if (btn.classList.contains('fa-solid') !== on) { btn.classList.toggle('fa-solid', on); btn.classList.toggle('fa-regular', !on); }
+      const title = on ? '取消收藏这条回复（书摘）' : '收藏这条回复（书摘）';
+      if (btn.title !== title) btn.title = title;
+    });
+  }
+  function toggleFav(mes) {
+    const ctx = getStContext();
+    const mid = mes.getAttribute('mesid');
+    const sw = favSwipeOf(mid);
+    const had = favOf((loadNotes()[ctx.charKey] || {}).items, ctx.chatId, mid, sw);
+    if (had) {
+      removeNote(ctx.charKey, had.id);
+      toast('已取消收藏', 'success');
+    } else {
+      const el = mes.querySelector('.mes_text');
+      const text = String((el && (el.innerText || el.textContent)) || ((stContext()?.chat || [])[mid] || {}).mes || '').trim();
+      if (!text) { toast('这条回复没有可收藏的文字', 'info'); return; }
+      const c = getContext();
+      addNote({
+        type: 'fav', text, thoughts: [], msgId: String(mid), swipeId: sw,
+        ...(c.userName ? { userName: c.userName } : {}),
+        ...(c.userAvatar ? { userAvatar: c.userAvatar } : {})
+      });
+      toast('已收藏这条回复，可在书摘笔记的角色页查看', 'success');
+    }
+    syncFavButtons();
+    if (panelView === 'char' && mainDoc.getElementById('be-panel')?.classList.contains('open')) fillCharNotes();
   }
   function restoreHighlightsInner() {
     const ctx = getStContext();
@@ -8663,7 +8744,7 @@ $(() => {
         <button data-act="copy">复制</button>
         <button data-act="thought">写想法</button>
         <button data-act="excerpt">书摘</button>
-        <button data-act="del" class="danger">${note.thoughtOnly ? '删除' : '删划线'}</button>
+        <button data-act="del" class="danger">${note.type === 'fav' ? '取消收藏' : (note.thoughtOnly ? '删除' : '删划线')}</button>
       </div>
       <div class="be-vw-thoughts">
         ${thoughts.length
@@ -8694,11 +8775,13 @@ $(() => {
           useNoteCtx(note);
           openExcerptModal(note.text, note.rich ? { richText: note.rich } : {});
         } else if (act === 'del') {
-          if (!(await beConfirm({ text: '删除这条划线和它的所有想法？', okText: '删除' })).ok) return;
+          const isFav = note.type === 'fav';
+          if (!(await beConfirm(isFav ? { text: '取消收藏这条回复？它的想法会一并删除。', okText: '取消收藏', cancelText: '保留' } : { text: '删除这条划线和它的所有想法？', okText: '删除' })).ok) return;
           removeNote(note.charKey, noteId);
           unwrapHighlightSpans(noteId);
           mask.classList.remove('open');
-          toast('已删除', 'success');
+          toast(isFav ? '已取消收藏' : '已删除', 'success');
+          if (isFav) { try { syncFavButtons(); } catch (e) {} }
           if (mainDoc.getElementById('be-panel')?.classList.contains('open')) renderPanel();
         }
       });
@@ -9914,7 +9997,8 @@ $(() => {
   function quoteHtml(text) {
     const paras = String(text || '').split(/\n+/).map(s => s.trim()).filter(Boolean);
     if (!paras.length) return '';
-    const pTag = settings.noQuoteIndent ? '<p style="text-indent:0">' : '<p>';
+    // 导入的模板常把缩进写成 !important，内联样式也带 !important 才压得过
+    const pTag = settings.noQuoteIndent ? '<p style="text-indent:0 !important">' : '<p>';
     return paras.map(p => `${pTag}${quoteParaHtml(p)}</p>`).join('');
   }
 
@@ -14641,16 +14725,19 @@ $(() => {
 
     const items = allItems.slice().sort((a, b) => (b.ts || 0) - (a.ts || 0))
       .filter(it => {
-        if (charFilter.kind === 'highlight') return !it.thoughtOnly;
+        if (charFilter.kind === 'highlight') return !it.thoughtOnly && it.type !== 'fav';
         if (charFilter.kind === 'thought') return hasAnyThought(it) || it.thoughtOnly;
+        if (charFilter.kind === 'fav') return it.type === 'fav';
         return true;
       })
       .filter(it => {
         if (charFilter.style === 'all') return true;
+        if (it.type === 'fav') return false;      // 收藏的回复没有划线类型和颜色
         return (it.style || 'underline') === charFilter.style;
       })
       .filter(it => {
         if (charFilter.color === 'all') return true;
+        if (it.type === 'fav') return false;
         const c = (it.style === 'marker') ? (it.markerColor || settings.markerColor) : (it.underlineColor || settings.underlineColor);
         if (charFilter.color === 'custom') {
           // 非推荐颜色
@@ -14663,10 +14750,11 @@ $(() => {
         || (it.thoughts || []).some(t => (t.text||'').includes(charFilter.searchKey)));
 
     // 统计
-    const totalH = allItems.filter(x => !x.thoughtOnly).length;
+    const totalH = allItems.filter(x => !x.thoughtOnly && x.type !== 'fav').length;
+    const totalF = allItems.filter(x => x.type === 'fav').length;
     const totalT = allItems.reduce((s, x) => s + (x.thoughts?.length || 0), 0) + allItems.filter(x => x.thoughtOnly).length;
     const stats = mainDoc.getElementById('be-char-stats');
-    if (stats) stats.innerHTML = `${totalH} 条划线 · ${totalT} 条想法`;
+    if (stats) stats.innerHTML = `${totalH} 条划线 · ${totalT} 条想法${totalF ? ` · ${totalF} 条收藏` : ''}`;
 
     // 按 msgId 分组，msgId 不存或重复用"未分组"
     const groups = {};
@@ -14688,15 +14776,19 @@ $(() => {
           const ths = it.thoughts || [];
           const hasThought = ths.length > 0 || !!it.thoughtOnly;
           // 想法：FA fa-comment (\\f075)；划线：字母 A
-          const iconInner = hasThought
+          // 收藏的回复：星形
+          const isFav = it.type === 'fav';
+          const iconInner = isFav ? `<i class="fa-solid fa-star"></i>` : (hasThought
             ? `<i class="fa-solid fa-comment be-fa-comment"></i>`
-            : `<span class="be-icon-A">A</span>`;
-          const picked = charMergeMode && isInMergeBasket(it.id);
+            : `<span class="be-icon-A">A</span>`);
+          const canPick = charMergeMode && !isFav;      // 收藏的回复不参与合并
+          const picked = canPick && isInMergeBasket(it.id);
           return `
-            <div class="be-note-card ${charMergeMode ? 'be-merge-pickable' : ''} ${picked ? 'be-merge-picked' : ''}" data-id="${it.id}">
-              ${charMergeMode ? `<div class="be-merge-check">${picked ? mergeBasketOrder(it.id) : ''}</div>` : ''}
-              <div class="be-note-icon ${hasThought ? 'is-thought' : 'is-line'}">${iconInner}</div>
+            <div class="be-note-card ${canPick ? 'be-merge-pickable' : ''} ${picked ? 'be-merge-picked' : ''}" data-id="${it.id}"${isFav ? ' data-fav="1"' : ''}>
+              ${charMergeMode ? `<div class="be-merge-check"${canPick ? '' : ' style="visibility:hidden"'}>${picked ? mergeBasketOrder(it.id) : ''}</div>` : ''}
+              <div class="be-note-icon ${isFav ? 'is-fav' : (hasThought ? 'is-thought' : 'is-line')}">${iconInner}</div>
               <div class="be-note-body">
+                ${isFav ? `<div class="be-note-merged-tag">收藏的回复</div>` : ''}
                 ${it.merged ? `<div class="be-note-merged-tag">合并 · ${it.mergedCount || ''} 段</div>` : ''}
                 ${ths.length ? `<div class="be-note-thought-text">${escapeHtml(ths[0].text)}</div>` : ''}
                 <div class="be-note-quote ${ths.length ? '' : 'plain'} ${_noteOpen.has(it.id) ? 'open' : ''}" data-fold="${it.id}"><div class="be-note-qt">${escapeHtml(noteParas(it.text).join('\n'))}</div></div>
@@ -14752,6 +14844,7 @@ $(() => {
         if (!el) return;
         const id = el.getAttribute('data-id');
         if (charMergeMode) {
+          if (el.hasAttribute('data-fav')) { toast('收藏的回复不参与合并', 'info'); return; }
           if (isInMergeBasket(id)) {
             removeFromMergeBasket('note:' + id);
           } else {
@@ -14800,6 +14893,7 @@ $(() => {
         <div class="be-filter-kinds">
           <button class="be-filter-kind ${kind==='highlight'?'active':''}" data-k="highlight">划线</button>
           <button class="be-filter-kind ${kind==='thought'?'active':''}" data-k="thought">想法</button>
+          <button class="be-filter-kind ${kind==='fav'?'active':''}" data-k="fav">收藏的回复</button>
         </div>
         <div class="be-filter-block">
           <div class="be-filter-label">划线类型</div>
@@ -15057,7 +15151,7 @@ $(() => {
     Object.keys(notes).forEach(k => {
       if (charKey && k !== charKey) return;
       notes[k].items.forEach(it => {
-        if (it.type === 'excerpt' || it.id === excludeId) return;
+        if (it.type === 'excerpt' || it.type === 'fav' || it.id === excludeId) return;   // 收藏的回复是整条回复，篇幅长，不进回顾
         // 7 天前的更容易抽到；3 天内回顾过的尽量不重复；从没回顾过的稍微优先
         let w = (now - (it.ts || now)) > 7 * DAY ? 3 : 1;
         if (it.lastReviewed && now - it.lastReviewed < 3 * DAY) w *= 0.15;
@@ -18660,6 +18754,7 @@ $(() => {
      'be-card-hl-pop', 'be-slot-chooser', 'be-tpl-preview', 'be-daily-review', 'be-export-mask', 'be-cpick'].forEach(id => {
       mainDoc.getElementById(id)?.remove();
     });
+    mainDoc.querySelectorAll('.be-fav-btn').forEach(n => n.remove());
   });
 
   // ---------- 官方对外接口 window.BookExcerpt ----------
