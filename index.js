@@ -79,6 +79,14 @@ $(() => {
     lastColor: '',                 // 上次实际用的划线颜色（空=用 style 对应的默认色）
     saveMode: 'download',          // 保存图片方式：download 下载文件 / popup 弹图长按保存（部分内嵌浏览器不支持下载时用）
     keepDelLine: false,            // 书摘卡片是否保留原文的删除线（del/s 划掉效果）
+    chatEditBtn: true,             // 选中文字 / 点划线弹出的工具条上显示「改原文」（小铅笔）：直接修改聊天里这一段的文字
+    chatEditWarned: false,         // 「修改聊天原文」的说明已确认过，不再提示
+    editSaveMode: 'ask',           // 书摘界面里编辑正文后：ask 询问 / save 保存 / once 只用于这一次
+    editSaveTarget: 'note',        // 保存到哪里：note 只改笔记 / chat 同时改聊天原文
+    customPalettes: [],            // 自定义划线色系：[{id, name, colors:['#rrggbb', ...]}]，settings.palette 取 'cp-<id>' 时生效
+    hlBarSplit: 3,                 // 点划线弹出的工具条第二排：左侧样式区露出几个样式（其余宽度给颜色）
+    hlHideAutoClear: false,        // 工具条颜色区隐藏「自适应」「透明」两项
+    mesMenuPanel: false,           // 消息「…」展开的按钮改为浮动面板（图标多时不被裁掉）
     noQuoteIndent: false,          // 书摘卡片正文取消首行缩进（段落顶格显示）
     keepItalic: false,             // 书摘卡片是否保留原文的斜体（酒馆把 *……* 渲染成的 em / i）
     srcGroupOpen: '',              // 编辑出处上次展开的分组（info / wm / mask / other），'' 为全部收起
@@ -2056,7 +2064,7 @@ $(() => {
   }
   // 通用确认框（居中）：不用 window.confirm——部分手机浏览器/WebView 会静默吞掉它，表现成「点了没反应」。
   // opts.remember 给出文字时多一个「以后不再提醒」勾选；resolve({ ok, remember })
-  function beConfirm({ title = '', text = '', okText = '确定', cancelText = '取消', remember = '' } = {}) {
+  function beConfirm({ title = '', text = '', okText = '确定', cancelText = '取消', remember = '', rememberAny = false } = {}) {
     return new Promise(resolve => {
       mainDoc.getElementById('be-confirm-mask')?.remove();
       const mask = stampGen(mainDoc.createElement('div'));
@@ -2074,13 +2082,14 @@ $(() => {
         </div>`;
       mainDoc.body.appendChild(mask);
       detectAndApplyTheme();
-      const done = (ok) => {
+      // rememberAny：两个按钮都是有效选择时，勾选对两者都算数；点对话框外面关闭（dismissed）不算选择
+      const done = (ok, dismissed = false) => {
         const rem = !!mask.querySelector('#be-confirm-remember')?.checked;
         mask.remove();
-        resolve({ ok, remember: ok && rem });
+        resolve({ ok, remember: (ok || (rememberAny && !dismissed)) && rem, dismissed });
       };
       mask.addEventListener('click', e => {
-        if (e.target === mask) return done(false);
+        if (e.target === mask) return done(false, true);
         const b = e.target.closest('[data-ok]');
         if (b) done(b.getAttribute('data-ok') === '1');
       });
@@ -2856,7 +2865,8 @@ $(() => {
     .be-hl-st.active { border-color: var(--be-accent); }
     /* 第二行分成样式区和颜色区，各自横向滑动；右侧还有内容时边缘渐隐 */
     .be-hl-sts, .be-hl-cols { display: flex; align-items: center; min-width: 0; padding: 3px 0; }
-    .be-hl-sts { flex: 0 1 auto; max-width: calc(50% - 9px); }
+    /* 样式区露出几个由设置决定（默认 3 个，每个 30px + 左右各 3px）；其余宽度都给颜色区 */
+    .be-hl-sts { flex: 0 1 auto; max-width: min(calc(var(--be-hl-split, 3) * 36px + 4px), calc(100% - 96px)); }
     .be-hl-cols { flex: 1 1 0; }
     .be-hl-sts.more, .be-hl-cols.more {
       -webkit-mask-image: linear-gradient(to right, #000 calc(100% - 20px), transparent);
@@ -2903,6 +2913,8 @@ $(() => {
     .be-highlight.style-none { border-bottom: none; background: none; }
     .be-chl-top { display: flex; align-items: center; gap: 4px; }
     .be-chl-top .be-chl-sts { display: flex; align-items: center; margin-left: auto; }
+    .be-hl-row1 button.be-hl-ico { flex: 0 0 auto; padding: 6px 8px; }
+    .be-hl-row1 button.be-hl-ico svg { display: block; width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
     .be-hl-row1 button.be-hl-st { padding: 0; }   /* 圆形样式按钮不吃第一行文字按钮的内边距，否则示意字母被挤窄 */
     .be-hl-st > .be-hl-sample { flex: 0 0 auto; }
     /* 卡片选区工具条上的文字图标（下划线/荧光笔/字色/加粗） */
@@ -3349,11 +3361,11 @@ $(() => {
       background: var(--be-thought-bg);
       color: var(--be-thought-fg);
       border: 1px solid var(--be-thought-border);
-      border-radius: 10px; padding: 18px;
+      border-radius: 10px;
       max-width: 440px; width: 100%;
       max-height: calc(100dvh - 32px);
-      overflow-y: auto;
-      -webkit-overflow-scrolling: touch;
+      /* 外框不滚动、只负责裁剪；内容在里面的 .be-src-scroll 里滚动（展开 / 收起时外框做缩放，见 flipSourceGroups） */
+      display: flex; flex-direction: column; overflow: hidden;
       box-sizing: border-box;
       font-family: var(--mainFontFamily, sans-serif);
       box-shadow: 0 12px 40px rgba(0,0,0,0.5);
@@ -3363,6 +3375,11 @@ $(() => {
       transform: translateZ(0);
       isolation: isolate;
     }
+    #be-source-box .be-src-scroll {
+      flex: 1 1 auto; min-height: 0; box-sizing: border-box; padding: 18px;
+      overflow-y: auto; -webkit-overflow-scrolling: touch;
+    }
+    #be-source-box .be-src-flip-cover { position: relative; z-index: 1; }
     #be-source-box .be-src-title {
       font-size: 14px; letter-spacing: 0.1em;
       margin-bottom: 14px; opacity: 0.9;
@@ -4900,6 +4917,31 @@ $(() => {
     }
     .be-palette-card:hover { background: var(--be-panel-row-bg-hover); }
     .be-palette-card.active { border-color: var(--be-accent); background: var(--be-accent-soft); }
+    /* 色系列表：一行一个，名称 + 色点；色点多时横向滑动。自定义色系可展开编辑 */
+    .be-pal-list { display: flex; flex-direction: column; gap: 6px; margin-top: 8px; }
+    .be-pal-item { background: var(--be-panel-row-bg); border: 1.5px solid transparent; border-radius: 12px; }
+    .be-pal-item.active { border-color: var(--be-accent); background: var(--be-accent-soft); }
+    .be-pal-row { display: flex; align-items: center; gap: 10px; min-height: 40px; padding: 0 10px 0 12px; cursor: pointer; }
+    .be-pal-name { flex: 0 0 4.5em; font-size: 13px; color: var(--be-panel-fg); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .be-pal-dots { flex: 1 1 0; min-width: 0; display: flex; gap: 6px; overflow-x: auto; scrollbar-width: none; padding: 4px 0; }
+    .be-pal-dots::-webkit-scrollbar { display: none; }
+    .be-pal-dots .be-palette-dot { flex: 0 0 auto; width: 18px; height: 18px; }
+    .be-pal-editor { display: flex; flex-direction: column; align-items: flex-start; gap: 10px; padding: 4px 12px 12px; }
+    #be-panel .be-pal-editor input.be-pal-rename { width: 100%; box-sizing: border-box; }
+    .be-pal-chips { display: flex; flex-wrap: wrap; gap: 10px; }
+    .be-pal-chip { position: relative; width: 30px; height: 30px; border-radius: 50%; box-sizing: border-box; border: 1px solid var(--be-panel-input-border); }
+    .be-pal-chip input[type=color] { position: absolute; left: 0; top: 0; width: 100%; height: 100%; opacity: 0; cursor: pointer; padding: 0; border: 0; }
+    .be-pal-rm {
+      position: absolute; right: -6px; top: -6px; width: 16px; height: 16px; padding: 0; border-radius: 50%;
+      border: 1px solid var(--be-panel-input-border); background: var(--be-panel-bg); color: var(--be-panel-fg);
+      font-size: 11px; line-height: 14px; text-align: center; cursor: pointer;
+    }
+    .be-pal-plus { display: inline-flex; align-items: center; justify-content: center; border-style: dashed; }
+    .be-pal-plus::before { content: '+'; font-size: 16px; color: var(--be-panel-fg); opacity: 0.7; }
+    #be-confirm-mask textarea.be-para-edit { min-height: 38vh; line-height: 1.7; }
+    .be-pal-split { display: inline-flex; align-items: center; gap: 8px; }
+    .be-pal-split input[type=range] { width: 110px; accent-color: var(--be-accent); }
+    .be-pal-split b { min-width: 1em; text-align: right; font-weight: 600; font-variant-numeric: tabular-nums; }
     .be-palette-name { font-size: 12px; color: var(--be-panel-fg); margin-bottom: 6px; letter-spacing: 0.05em; }
     .be-palette-row { display: flex; gap: 4px; }
     .be-palette-dot { width: 16px; height: 16px; border-radius: 50%; display: inline-block; }
@@ -5017,18 +5059,22 @@ $(() => {
     .be-char-hero .be-char-stats { margin: 3px 0 0; }
     /* 角色页工具栏：搜索、合并、筛选、导出并排；滚动时贴在列表顶部。
        按钮外框由四段拼成（左右两个端头 + 上下两条线），展开 / 收拢时只做位移和缩放 */
+    /* 外形是一个悬浮的胶囊：四项等分排在里面，平时不画各自的外框，悬停 / 选中 / 搜索聚焦时才画 */
     .be-tb {
-      position: sticky; top: 0; z-index: 3;
-      display: flex; justify-content: center; gap: 8px; flex-wrap: nowrap;
-      margin: 0 -18px 10px; padding: 8px 18px;
+      position: sticky; top: 6px; z-index: 3;
+      display: flex; justify-content: center; gap: 4px; flex-wrap: nowrap;
+      margin: 0 0 12px; padding: 4px; box-sizing: border-box;
       background: var(--be-panel-bg);
+      border: 1px solid var(--be-panel-input-border); border-radius: 999px;
+      box-shadow: 0 6px 18px rgba(0, 0, 0, 0.14);
     }
     .be-tb-btn {
-      position: relative; box-sizing: border-box; flex: 0 0 auto;
-      display: inline-flex; align-items: center; gap: 5px;
-      height: 28px; padding: 0 12px; white-space: nowrap;
-      --be-tb-line: var(--be-panel-input-border);
+      position: relative; box-sizing: border-box; flex: 1 1 0; min-width: 0;
+      display: inline-flex; align-items: center; justify-content: center; gap: 5px;
+      height: 28px; padding: 0 8px; white-space: nowrap;
+      --be-tb-line: transparent;
     }
+    .be-filter-btn.be-tb-btn { background: transparent; }
     /* 按钮自带的边框不显示，外框由 .be-tb-ol 画 */
     .be-filter-btn.be-tb-btn, .be-filter-btn.be-tb-btn:hover, .be-filter-btn.be-tb-btn.active { border-color: transparent; }
     .be-filter-btn.be-tb-btn:hover, .be-filter-btn.be-tb-btn.active { --be-tb-line: var(--be-accent); }
@@ -5060,12 +5106,12 @@ $(() => {
     .be-tb-ghost { position: absolute; top: 0; height: 100%; display: flex; align-items: center; pointer-events: none; }
     /* 搜索展开：搜索框占满左侧，其余按钮只留图标靠右 */
     .be-tb-searching { justify-content: flex-start; }
-    .be-tb-searching .be-tb-search { flex: 1 1 auto; min-width: 0; cursor: text; }
+    .be-tb-searching .be-tb-search { flex: 1 1 auto; min-width: 0; cursor: text; justify-content: flex-start; padding: 0 12px; }
     .be-tb-searching .be-tb-search:focus-within { --be-tb-line: var(--be-accent); }
     .be-tb-searching .be-tb-search .be-tb-label { display: none; }
     #be-panel .be-tb-searching .be-tb-search input[type=text] { display: block; }
     .be-tb-searching .be-tb-search.be-tb-has .be-tb-clear { display: inline-flex; }
-    .be-tb-searching .be-tb-btn:not(.be-tb-search) { width: 32px; padding: 0; justify-content: center; }
+    .be-tb-searching .be-tb-btn:not(.be-tb-search) { flex: 0 0 32px; width: 32px; padding: 0; justify-content: center; }
     .be-tb-searching .be-tb-btn:not(.be-tb-search) .be-tb-label { display: none; }
     /* 笔记本总览 ↔ 角色页的条目放大转场：临时图层，转场结束即移除 */
     .be-ct-layer {
@@ -5618,6 +5664,32 @@ $(() => {
     .be-note-icon.is-thought { color: var(--be-marker); }
     .be-note-icon.is-fav { color: var(--be-accent); font-size: 12px; }
     .mes_text.be-jump-flash { animation: beJumpFlash 0.8s ease-in-out 1; }
+    /* 消息「…」展开的按钮改为浮动面板（设置里打开才生效）。
+       原样时这些按钮和铅笔排在同一行，图标一多就被外层裁掉；面板脱离那一行、固定宽度自动换行。
+       不给 .extraMesButtons 和它的子元素写 display：显示 / 隐藏由酒馆用行内样式和自己的规则控制。
+       酒馆开了「展开消息操作」（body.expandMessageActions）时按钮常驻，不套用面板，否则会一直挡住正文 */
+    body.be-mes-panel:not(.expandMessageActions) .mes .mes_buttons { overflow: visible; }
+    body.be-mes-panel:not(.expandMessageActions) .mes:has(.extraMesButtons.visible) :is(.mes_block, .ch_name) { overflow: visible; contain: none; }
+    body.be-mes-panel:not(.expandMessageActions) .mes:has(.extraMesButtons.visible) { z-index: 5; }
+    body.be-mes-panel:not(.expandMessageActions) .mes .mes_buttons .extraMesButtons {
+      position: absolute; top: calc(100% + 6px); right: 0; z-index: 50;
+      width: 226px; max-width: 78vw; box-sizing: border-box;   /* 5 列：36×5 + 6×4 + 11×2 */
+      flex-wrap: wrap; justify-content: flex-start; gap: 6px;
+      padding: 10px; margin: 0; overflow: visible;
+      border: 1px solid var(--SmartThemeBorderColor, rgba(128, 128, 128, 0.3)); border-radius: 12px;
+      background: var(--SmartThemeBlurTintColor, #222);
+      box-shadow: 0 8px 22px var(--SmartThemeShadowColor, rgba(0, 0, 0, 0.35));
+      transition: opacity var(--animation-duration-2x, 0.2s);
+    }
+    body.be-mes-panel:not(.expandMessageActions) .mes .mes_buttons .extraMesButtons > div {
+      flex: 0 0 36px; width: 36px; height: 36px; box-sizing: border-box;
+      padding: 0; margin: 0; line-height: 36px; text-align: center; font-size: 15px;
+      border-radius: 9px; opacity: 0.85; filter: none;
+      color: var(--SmartThemeBodyColor);
+      background: color-mix(in srgb, var(--SmartThemeBodyColor, #888) 9%, transparent);
+    }
+    body.be-mes-panel:not(.expandMessageActions) .mes .mes_buttons .extraMesButtons > div:hover { opacity: 1; background: color-mix(in srgb, var(--SmartThemeBodyColor, #888) 16%, transparent); }
+    body.be-mes-panel:not(.expandMessageActions) .mes .mes_buttons .extraMesButtons > div:active { background: color-mix(in srgb, var(--SmartThemeQuoteColor, #888) 32%, transparent); }
     .be-note-icon .be-icon-A {
       font-size: 14px; font-weight: 700;
       font-family: -apple-system, "Helvetica Neue", Arial, sans-serif;
@@ -6507,6 +6579,7 @@ $(() => {
     underline: '<svg viewBox="0 0 24 24"><path d="M6 4v8a6 6 0 0 0 12 0V4"/><line x1="4" y1="20" x2="20" y2="20"/></svg>',
     thought:   '<svg viewBox="0 0 24 24"><path d="M12 20l-4 0a4 4 0 0 1-4-4l0-7a4 4 0 0 1 4-4l8 0a4 4 0 0 1 4 4l0 7a4 4 0 0 1-4 4l-2 0-2 3z"/><line x1="8" y1="11" x2="16" y2="11"/><line x1="8" y1="14" x2="13" y2="14"/></svg>',
     excerpt:   '<svg viewBox="0 0 24 24"><path d="M4 5a2 2 0 0 1 2-2l6 0a2 2 0 0 1 2 2l0 16-4-3-4 3 0-16z"/><path d="M14 8l4 0a2 2 0 0 1 2 2l0 11-4-3"/></svg>',
+    pencil:    '<svg viewBox="0 0 24 24"><path d="M4 20l1-5L16 4l4 4L9 19l-5 1z"/><line x1="13.5" y1="6.5" x2="17.5" y2="10.5"/></svg>',
     pick:      '<svg viewBox="0 0 24 24"><path d="M8 5H5v14h3"/><path d="M16 5h3v14h-3"/></svg>'
   };
 
@@ -6524,6 +6597,7 @@ $(() => {
       <button class="be-fbtn" data-act="excerpt" type="button">${ICONS.excerpt}<span>书摘</span></button>
       <span class="be-fbtn-divider be-pick-div"></span>
       <button class="be-fbtn be-pick-btn" data-act="pick" type="button">${ICONS.pick}<span>设为开头</span></button>
+      <button class="be-fbtn" data-act="edit" type="button">${ICONS.pencil}<span>改原文</span></button>
     `;
     // 关键修复：触摸/鼠标按下时只阻止选区被清空，不阻止 click 默认行为
     // 让点击在 pointerup 上立刻派发（用 once 防重）
@@ -6531,6 +6605,13 @@ $(() => {
       if (!lastText) return;
       // 两点选线：第一次记开头，第二次拼出开头到结尾的整段选区，再弹回这条浮动栏
       if (act === 'pick') { handlePickStepMain(); return; }
+      if (act === 'edit') {
+        const r = lastRange;
+        hideBar();
+        try { mainWin.getSelection().removeAllRanges(); } catch (e) {}
+        openChatParaEdit(r && r.startContainer, r);
+        return;
+      }
       // 对当前选区做了普通操作，就放弃之前记下的开头
       pickPendingStart = null;
       // 已划线区域再次点击"划线"→ 删除该划线
@@ -6883,7 +6964,8 @@ $(() => {
     { id: 'highlight', name: '划线' },
     { id: 'thought', name: '想法' },
     { id: 'excerpt', name: '书摘' },
-    { id: 'pick', name: '设为开头 / 结尾' }
+    { id: 'pick', name: '设为开头 / 结尾' },
+    { id: 'edit', name: '改原文' }
   ];
   function getFloatBarLayout() {
     const known = FLOAT_BAR_BTNS.map(b => b.id);
@@ -6898,7 +6980,7 @@ $(() => {
     layout.forEach(({ id, hidden }) => {
       const btn = bar.querySelector(`.be-fbtn[data-act="${id}"]`);
       if (!btn) return;
-      const visible = !hidden && (id !== 'pick' || settings.pickEnabled);
+      const visible = !hidden && (id !== 'pick' || settings.pickEnabled) && (id !== 'edit' || settings.chatEditBtn);
       btn.hidden = !visible;
       if (visible) {
         if (shown++) { const d = mainDoc.createElement('span'); d.className = 'be-fbtn-divider'; bar.appendChild(d); }
@@ -8117,7 +8199,8 @@ $(() => {
     const items = (loadNotes()[ctx.charKey] || {}).items || [];
     chatEl.querySelectorAll('.mes').forEach(mes => {
       const box = mes.querySelector('.extraMesButtons');
-      if (!box || mes.getAttribute('is_user') === 'true' || mes.getAttribute('is_system') === 'true') return;
+      if (!box || mes.getAttribute('is_system') === 'true') return;
+      const what = mes.getAttribute('is_user') === 'true' ? '消息' : '回复';
       let btn = box.querySelector('.be-fav-btn');
       if (btn && isStaleGen(btn)) { btn.remove(); btn = null; }   // 旧脚本实例留下的：监听器已失效
       if (!btn) {
@@ -8129,7 +8212,7 @@ $(() => {
       const mid = mes.getAttribute('mesid');
       const on = !!favOf(items, ctx.chatId, mid, favSwipeOf(mid));
       if (btn.classList.contains('fa-solid') !== on) { btn.classList.toggle('fa-solid', on); btn.classList.toggle('fa-regular', !on); }
-      const title = on ? '取消收藏这条回复（书摘）' : '收藏这条回复（书摘）';
+      const title = on ? `取消收藏这条${what}（书摘）` : `收藏这条${what}（书摘）`;
       if (btn.title !== title) btn.title = title;
     });
   }
@@ -8144,14 +8227,16 @@ $(() => {
     } else {
       const el = mes.querySelector('.mes_text');
       const text = String((el && (el.innerText || el.textContent)) || ((stContext()?.chat || [])[mid] || {}).mes || '').trim();
-      if (!text) { toast('这条回复没有可收藏的文字', 'info'); return; }
+      const fromUser = mes.getAttribute('is_user') === 'true';
+      if (!text) { toast(`这条${fromUser ? '消息' : '回复'}没有可收藏的文字`, 'info'); return; }
       const c = getContext();
       addNote({
         type: 'fav', text, thoughts: [], msgId: String(mid), swipeId: sw,
+        ...(fromUser ? { fromUser: true } : {}),
         ...(c.userName ? { userName: c.userName } : {}),
         ...(c.userAvatar ? { userAvatar: c.userAvatar } : {})
       });
-      toast('已收藏这条回复，可在书摘笔记的角色页查看', 'success');
+      toast(`已收藏这条${fromUser ? '消息' : '回复'}，可在书摘笔记的角色页查看`, 'success');
     }
     syncFavButtons();
     if (panelView === 'char' && mainDoc.getElementById('be-panel')?.classList.contains('open')) fillCharNotes();
@@ -8211,7 +8296,7 @@ $(() => {
         if (segments.length > 1) {
           segments.forEach(seg => wrapTextInMes(mes, seg, it));
         } else {
-          wrapTextInMes(mes, it.text, it);
+          wrapTextInMes(mes, segments[0] || it.text, it);
         }
         // 应用 thought-only 视觉样式（虚线）
         if (it.thoughtOnly) {
@@ -8472,16 +8557,17 @@ $(() => {
         <button data-act="thought">写想法</button>
         <button data-act="view">想法列表</button>
         <button data-act="excerpt">书摘</button>
+        ${settings.chatEditBtn ? `<button data-act="edit" class="be-hl-ico" title="改原文" aria-label="改原文">${ICONS.pencil}</button>` : ''}
         ${settings.mergeEnabled ? `<button data-act="merge" class="${isInMergeBasket(noteId) ? 'active' : ''}">${isInMergeBasket(noteId) ? '已加入合并' : '加入合并'}</button>` : ''}
       </div>
       <div class="be-hl-row2">
-        <div class="be-hl-sts be-hl-row2-scroll">
+        <div class="be-hl-sts be-hl-row2-scroll" style="--be-hl-split:${Math.min(8, Math.max(1, Number(settings.hlBarSplit) || 3))};">
           ${hlStyleShown(curStyle).map(s => `<button class="be-hl-st ${curStyle===s.key?'active':''}" data-st="${escapeHtml(s.key)}" title="${escapeHtml(s.name)}">${hlSampleHtml(s.key)}</button>`).join('')}
         </div>
         <span class="be-hl-divider"></span>
         <div class="be-hl-cols be-hl-row2-scroll">
-          <button class="be-hl-col be-hl-col-auto ${curColor==='auto'?'active':''}" data-col="auto" title="自适应：跟随主题色">A</button>
-          <button class="be-hl-col be-hl-col-clear ${curColor==='transparent'?'active':''}" data-col="transparent" title="透明：保留划线记录，不显示线条"></button>
+          ${settings.hlHideAutoClear && curColor !== 'auto' ? '' : `<button class="be-hl-col be-hl-col-auto ${curColor==='auto'?'active':''}" data-col="auto" title="自适应：跟随主题色">A</button>`}
+          ${settings.hlHideAutoClear && curColor !== 'transparent' ? '' : `<button class="be-hl-col be-hl-col-clear ${curColor==='transparent'?'active':''}" data-col="transparent" title="透明：保留划线记录，不显示线条"></button>`}
           ${palette.map(c => `<button class="be-hl-col ${curColor===c.toLowerCase()?'active':''}" data-col="${c}" style="background:${c};"></button>`).join('')}
           <span class="be-hl-col rainbow ${ownColor ? 'active' : ''}" title="自选颜色" ${ownColor ? `style="background:${curColor};"` : ''}>
             <span class="be-hl-plus"></span>
@@ -8523,7 +8609,11 @@ $(() => {
           const rc = readerOpCtx();
           if (rc) _ctxOverride = rc;
           else useNoteCtx(fresh);
-          openExcerptModal(fresh.text, fresh.rich ? { richText: fresh.rich } : {});
+          openExcerptModal(fresh.text, { noteId: fresh.id, ...(fresh.rich ? { richText: fresh.rich } : {}) });
+        } else if (act === 'edit') {
+          const sp = mainDoc.querySelector(`#chat .be-highlight[data-be-id="${noteId}"]`);
+          closeHlBar();
+          openChatParaEdit(sp, null);
         } else if (act === 'merge') {
           // 不关闭工具条：允许连续点几条划线快速加入同一个篮子
           if (isInMergeBasket(noteId)) removeFromMergeBasket('note:' + noteId);
@@ -8778,10 +8868,10 @@ $(() => {
           lastText = note.text;
           fadeOutViewer(mask);
           useNoteCtx(note);
-          openExcerptModal(note.text, note.rich ? { richText: note.rich } : {});
+          openExcerptModal(note.text, { noteId: note.id, ...(note.rich ? { richText: note.rich } : {}) });
         } else if (act === 'del') {
           const isFav = note.type === 'fav';
-          if (!(await beConfirm(isFav ? { text: '取消收藏这条回复？它的想法会一并删除。', okText: '取消收藏', cancelText: '保留' } : { text: '删除这条划线和它的所有想法？', okText: '删除' })).ok) return;
+          if (!(await beConfirm(isFav ? { text: `取消收藏这条${note.fromUser ? '消息' : '回复'}？它的想法会一并删除。`, okText: '取消收藏', cancelText: '保留' } : { text: '删除这条划线和它的所有想法？', okText: '删除' })).ok) return;
           removeNote(note.charKey, noteId);
           unwrapHighlightSpans(noteId);
           mask.classList.remove('open');
@@ -8916,70 +9006,80 @@ $(() => {
   }
   // 弹簧阻尼：高度用弹簧曲线展开（820ms，到位时只多冲一点点），组里每行从下方 14px 淡入、依次间隔 45ms；
   // 收起用退出曲线 220ms。折叠面板的外框必须跟着变高，所以这里动 height，其余只动 transform / opacity
-  function springSourceGroup(g, b, open) {
-    clearTimeout(b._beT);
-    (b._beAnims || []).forEach(a => { try { a.cancel(); } catch (e) {} });
-    if (b._beBoxReset) b._beBoxReset();
-    const cssVar = (k, fb) => { try { return mainWin.getComputedStyle(mainDoc.body).getPropertyValue(k).trim() || fb; } catch (e) { return fb; } };
-    const anim = (el, frames, o) => {
-      try { return el.animate(frames, o); }
-      catch (e) { return el.animate(frames, { ...o, easing: 'cubic-bezier(0.16, 1, 0.3, 1)' }); }
-    };
-    // 收尾时先关掉 CSS 过渡再去掉临时样式（否则内边距会再走一遍 0.25s 的过渡，收起后残留一截）
-    const cleanup = () => {
-      b._beAnims = null;
-      b.style.transition = 'none';
-      g.classList.remove('be-closing');
-      b.style.height = ''; b.style.maxHeight = '';
-      void b.offsetHeight;
-      b.style.transition = '';
-    };
-    b.style.transition = 'none';
-    if (open) {
-      const box = g.closest('#be-source-box');
-      const boxBefore = box ? box.offsetHeight : 0;
-      const maxH = box ? parseFloat(mainWin.getComputedStyle(box).maxHeight) : NaN;
-      // 同时在收起的组马上会让出高度
-      const closing = box ? Array.from(box.querySelectorAll('.be-src-group.be-closing > .be-src-gbody')).reduce((s2, x) => s2 + x.offsetHeight, 0) : 0;
-      g.classList.remove('be-closing');
-      g.classList.add('open');
-      b.style.maxHeight = 'none';
-      const h = b.scrollHeight;
-      const spring = cssVar('--be-spring-curve', 'cubic-bezier(0.16, 1, 0.3, 1)');
-      const kids = () => Array.from(b.children).map((k, i) => anim(k, [{ opacity: 0, transform: 'translateY(14px)' }, { opacity: 1, transform: 'none' }], { duration: 820, delay: Math.min(i, 8) * 45, easing: spring, fill: 'backwards' }));
-      let a;
-      if (box && isFinite(maxH) && boxBefore - closing + h > maxH + 1) {
-        // 展开后会超出编辑框的最大高度（屏幕高度 - 32px，内容多的「出处信息」在手机上常这样）：
-        // 如果照常动这一组的高度，框在半路就顶满、从高速一下子停住，之后动画还在跑屏幕上却不动——这就是阻塞感。
-        // 改为组内容直接排到最终位置，让编辑框本身用同一条弹簧从当前高度长到最大高度（像拉开帘子），
-        // 框的边缘平滑减速停下；结束时里面的排版本来就是最终状态，不会跳
-        // 动画期间放开 max-height：弹簧冲过头的那一点（几个像素，在屏幕边距以内）不被截掉，才是完整的回弹
-        const prevOverflow = box.style.overflowY, prevMax = box.style.maxHeight;
-        box.style.overflowY = 'hidden';
-        box.style.maxHeight = 'none';
-        a = anim(box, [{ height: boxBefore + 'px' }, { height: maxH + 'px' }], { duration: 820, easing: spring });
-        b._beBoxReset = () => { box.style.overflowY = prevOverflow; box.style.maxHeight = prevMax; b._beBoxReset = null; };
-      } else {
-        a = anim(b, [{ height: '0px' }, { height: h + 'px' }], { duration: 820, easing: spring });
-      }
-      b._beAnims = [a, ...kids()];
-      a.onfinish = () => { if (b._beAnims && b._beAnims[0] === a) { if (b._beBoxReset) b._beBoxReset(); cleanup(); } };
-    } else {
-      const h = b.offsetHeight;
-      g.classList.remove('open');
-      g.classList.add('be-closing');   // 收起动画期间内容仍然占位，结束后才真正收起
-      const exit = cssVar('--be-exit-ease', 'cubic-bezier(0.4, 0, 1, 1)');
-      const a = anim(b, [{ height: h + 'px' }, { height: '0px' }], { duration: 220, easing: exit });
-      const fade = anim(b, [{ opacity: 1 }, { opacity: 0 }], { duration: 160, easing: exit, fill: 'forwards' });
-      b._beAnims = [a, fade];
-      a.onfinish = () => { if (b._beAnims && b._beAnims[0] === a) { try { fade.cancel(); } catch (e) {} cleanup(); } };
+  // 弹簧模式的展开 / 收起：排版一次改到最终状态，过渡只用位移和缩放——这两样在合成线程上跑，页面再忙也不掉帧。
+  // （原先逐帧改高度：每一帧都要重新排版、重画整个框，页面重的时候就一卡一卡，内核跟不上时还会露出后面的深色遮罩）
+  // 做法：框按「旧高度 / 新高度」竖向缩放到 1，里面的滚动区按倒数反向缩放，两者抵消后内容不变形，只剩框的边缘在动；
+  // 各行从旧位置平移到新位置；展开的那一组下面的行带不透明底色，滑下去的过程中把还没轮到露出的内容盖住。
+  function flipSourceGroups(mask, g, willOpen) {
+    const box = mask.querySelector('#be-source-box'), sc = box && box.querySelector('.be-src-scroll');
+    if (!sc || typeof box.animate !== 'function') return false;
+    if (box._beFlipEnd) box._beFlipEnd();
+    const kids = Array.from(sc.children);
+    const r0 = box.getBoundingClientRect();
+    const zoom = (r0.width / box.offsetWidth) || 1;
+    const t0 = kids.map(k => k.getBoundingClientRect().top);
+    const bodies = [];
+    mask.querySelectorAll('.be-src-group').forEach(x => {
+      const b = x.querySelector('.be-src-gbody');
+      if (b) { clearTimeout(b._beT); b.style.transition = 'none'; b.style.height = ''; b.style.maxHeight = ''; bodies.push(b); }
+      x.classList.remove('be-closing');
+      x.classList.toggle('open', x === g && willOpen);
+    });
+    if (willOpen) {
+      // 展开后这一组超出可见范围：滚到组标题贴顶或组底部露出为止
+      const hr = g.getBoundingClientRect(), sr = sc.getBoundingClientRect();
+      if (hr.bottom > sr.bottom + 1) sc.scrollTop += Math.max(0, Math.min(hr.top - sr.top, hr.bottom - sr.bottom)) / zoom;
     }
+    const r1 = box.getBoundingClientRect();
+    const t1 = kids.map(k => k.getBoundingClientRect().top);
+    const sp = springEase(170, 18);
+    const dy = ((r0.top + r0.height / 2) - (r1.top + r1.height / 2)) / zoom;
+    const s0 = r1.height ? r0.height / r1.height : 1;
+    const anims = [];
+    const an = (el, frames, o) => { try { const a = el.animate(frames, o); anims.push(a); return a; } catch (e) { return null; } };
+    const lin = { duration: sp.dur, easing: 'linear' };
+    if (Math.abs(s0 - 1) > 0.002 || Math.abs(dy) > 0.5) {
+      an(box, sp.pts.map(e => ({ transform: `translateY(${(dy * (1 - e)).toFixed(2)}px) scaleY(${(s0 + (1 - s0) * e).toFixed(5)})` })), lin);
+      an(sc, sp.pts.map(e => ({ transform: `scaleY(${(1 / (s0 + (1 - s0) * e)).toFixed(5)})` })), lin);
+    }
+    // 滚动区是最终大小：框变矮时，各行的起始位置在它的范围之外，会被它自己的滚动裁剪切掉。
+    // 没滚动过（scrollTop 为 0）时过渡期间临时放开，裁剪交给外框；滚动过的不动它（放开会丢掉滚动位置）
+    const freeClip = sc.scrollTop === 0;
+    if (freeClip) sc.style.overflow = 'visible';
+    const gi = kids.indexOf(g);
+    // 盖板用框当前实际的底色（跟随酒馆主题时底色不是固定变量）
+    let coverBg = '';
+    try { coverBg = mainWin.getComputedStyle(box).backgroundColor; } catch (e) {}
+    if (!coverBg || /rgba\([^)]*,\s*0\)$|transparent/.test(coverBg)) coverBg = 'var(--be-thought-bg)';
+    kids.forEach((k, i) => {
+      const d = (t0[i] - t1[i]) / zoom - dy;
+      if (willOpen && gi >= 0 && i > gi) { k.classList.add('be-src-flip-cover'); k.style.background = coverBg; k.style.boxShadow = '0 20px 0 ' + coverBg; }
+      if (Math.abs(d) > 0.5) an(k, [{ transform: `translateY(${d.toFixed(2)}px)` }, { transform: 'translateY(0px)' }], { duration: sp.dur, easing: sp.easing });
+    });
+    if (willOpen) {
+      const b = g.querySelector('.be-src-gbody');
+      if (b) Array.from(b.children).forEach((k, i) => an(k, [{ opacity: 0, transform: 'translateY(14px)' }, { opacity: 1, transform: 'none' }], { duration: sp.dur, delay: Math.min(i, 8) * 45, easing: sp.easing, fill: 'backwards' }));
+    }
+    let ended = false;
+    const end = () => {
+      if (ended) return;
+      ended = true;
+      box._beFlipEnd = null;
+      anims.forEach(a => { try { a.cancel(); } catch (e) {} });
+      kids.forEach(k => { if (k.classList.contains('be-src-flip-cover')) { k.classList.remove('be-src-flip-cover'); k.style.background = ''; k.style.boxShadow = ''; } });
+      if (freeClip) sc.style.overflow = '';
+      void sc.offsetHeight;
+      bodies.forEach(b => { b.style.transition = ''; });
+    };
+    box._beFlipEnd = end;
+    const last = anims.reduce((m, a) => { const t = a.effect.getComputedTiming(); return Math.max(m, (t.delay || 0) + (t.duration || 0)); }, 0);
+    setTimeout(end, last + 40);
+    return true;
   }
   function animSourceGroup(g, open) {
     if (open === g.classList.contains('open')) return;
     const b = g.querySelector('.be-src-gbody');
     if (!b) { g.classList.toggle('open', open); return; }
-    if (srcGroupSpring()) { springSourceGroup(g, b, open); return; }
     clearTimeout(b._beT);
     if (open) {
       b.style.maxHeight = '0px';
@@ -9001,7 +9101,12 @@ $(() => {
       // 柔和淡入沿用原来的做法。弹簧模式不切换背景模糊：模糊在书摘弹窗的遮罩上、模糊的是遮罩后面的聊天，
       // 编辑出处框在遮罩上面，它变高不会让遮罩后面的内容变化；而切换一次模糊要把整屏重新光栅化，
       // 开始和结束各一次，正是展开时那两下卡顿的来源
-      if (!srcGroupSpring()) markTypoDragging(350);
+      if (srcGroupSpring() && flipSourceGroups(mask, g, willOpen)) {
+        settings.srcGroupOpen = willOpen ? g.getAttribute('data-g') : '';
+        saveSettings(settings);
+        return;
+      }
+      markTypoDragging(350);
       // 先收起别的组，再展开这一组（展开时要把正在收起的组让出的高度算进剩余空间）
       mask.querySelectorAll('.be-src-group').forEach(x => { if (x !== g) animSourceGroup(x, false); });
       animSourceGroup(g, willOpen);
@@ -9134,6 +9239,7 @@ $(() => {
       mask.id = 'be-source-mask';
       mask.innerHTML = `
         <div id="be-source-box">
+         <div class="be-src-scroll">
           <div class="be-src-title">编辑出处</div>
           <div class="be-src-group" data-g="info">
             <button type="button" class="be-src-ghead"><span class="be-src-caret"></span><span class="be-src-gname">出处信息</span><span class="be-src-gsum"></span></button>
@@ -9277,6 +9383,7 @@ $(() => {
             <button class="be-btn" id="be-src-cancel">取消</button>
             <button class="be-btn primary" id="be-src-save">保存</button>
           </div>
+         </div>
         </div>
       `;
       mainDoc.body.appendChild(mask);
@@ -9863,6 +9970,8 @@ $(() => {
       : ((lastRichText && stripDelMarks(lastRichText) === text) ? lastRichText : '');
     // 合并书摘默认可直接编辑正文（改连接词等）；单条书摘不受影响，保持只读展示
     currentEditable = !!opts.editable;
+    _modalNoteId = opts.noteId || '';
+    _modalOrigText = text;
     const mask = ensureMask();
     if (mask.parentNode !== mainDoc.body || mask.nextSibling) {
       mainDoc.body.appendChild(mask);
@@ -9887,6 +9996,190 @@ $(() => {
     currentEditable = !currentEditable;
     renderCard(lastText);
     toast(currentEditable ? '已开启编辑，可直接点文字修改' : '已关闭编辑', 'info');
+    if (!currentEditable) maybeSaveQuoteEdit();
+  }
+
+  // ===== 修改文字后保存 =====
+  let _modalNoteId = '', _modalOrigText = '';
+  // 把聊天里第 mid 楼原文中的 oldText 改成 newText。只替换两者不同的那一小段：
+  // 页面上看到的文字不含格式符号（*、** 等），整段去原文里找多半对不上；改动的部分连同前后几个字通常能唯一对上。
+  // 从长到短逐步缩短前后文，取第一个在原文里恰好出现一次的写法
+  // 改了不止一处时先拆成几处分别替换（两处改动之间隔着的原文可能含格式符号，不能当成一整段去找）
+  function diffHunks(a, b, oa = 0, out = []) {
+    let p = 0; while (p < a.length && p < b.length && a[p] === b[p]) p++;
+    let s = 0; while (s < a.length - p && s < b.length - p && a[a.length - 1 - s] === b[b.length - 1 - s]) s++;
+    const am = a.slice(p, a.length - s), bm = b.slice(p, b.length - s);
+    if (!am && !bm) return out;
+    // 中间部分里最长的相同片段（≥ 6 个字）：以它为界拆成前后两处
+    let best = 0, ai = 0, bi = 0;
+    if (am.length && bm.length && am.length * bm.length <= 4e6) {
+      let prev = new Uint16Array(bm.length + 1), cur = new Uint16Array(bm.length + 1);
+      for (let i = 1; i <= am.length; i++) {
+        for (let j = 1; j <= bm.length; j++) {
+          cur[j] = am[i - 1] === bm[j - 1] ? prev[j - 1] + 1 : 0;
+          if (cur[j] > best) { best = cur[j]; ai = i - best; bi = j - best; }
+        }
+        const t = prev; prev = cur; cur = t; cur.fill(0);
+      }
+    }
+    if (best >= 6) {
+      diffHunks(am.slice(0, ai), bm.slice(0, bi), oa + p, out);
+      diffHunks(am.slice(ai + best), bm.slice(bi + best), oa + p + ai + best, out);
+    } else out.push({ s: oa + p, e: oa + p + am.length, to: bm });
+    return out;
+  }
+  // dup（可空）：{ nth, total }——同一条消息里有 total 段文字完全相同，要改的是其中第 nth 段（从 0 数）
+  function swapChanged(hay, a, b, dup) {
+    const hunks = diffHunks(a, b);
+    if (!hunks.length) return null;
+    const count = (h, n) => { let c = 0, i = -1; while ((i = h.indexOf(n, i + 1)) !== -1) c++; return c; };
+    // 从后往前逐处替换；前后文不越过相邻的改动处（那里的原文已经或将要被改掉）
+    for (let i = hunks.length - 1; i >= 0; i--) {
+      const h = hunks[i];
+      const lo = i ? hunks[i - 1].e : 0, hi = i < hunks.length - 1 ? hunks[i + 1].s : a.length;
+      let done = false;
+      for (const k of [Infinity, 40, 20, 10, 6, 3, 1, 0]) {
+        const l = Math.min(h.s - lo, k), r = Math.min(hi - h.e, k);
+        const needle = a.slice(h.s - l, h.e + r);
+        if (!needle) continue;
+        const c = count(hay, needle), rep = a.slice(h.s - l, h.s) + h.to + a.slice(h.e, h.e + r);
+        if (c === 1) { hay = hay.replace(needle, () => rep); done = true; break; }
+        // 整段在原文里重复出现，且次数与页面上相同的段数一致：按第几段来换
+        if (k === Infinity && dup && dup.total > 1 && c === dup.total) {
+          let at = -1; for (let n = 0; n <= dup.nth; n++) at = hay.indexOf(needle, at + 1);
+          if (at >= 0) { hay = hay.slice(0, at) + rep + hay.slice(at + needle.length); done = true; break; }
+        }
+      }
+      if (!done) return null;
+    }
+    return hay;
+  }
+  // 划线记录里的一段文字 t 是段落 a 的一部分：按位置把落在它里面的改动套上去。对不上（不在这一段里、或出现多次）返回 null
+  function remapPiece(t, a, hunks) {
+    t = String(t || '');
+    const pos = t ? a.indexOf(t) : -1;
+    if (pos < 0 || a.indexOf(t, pos + 1) !== -1) return null;
+    const end = pos + t.length;
+    let out = '', cur = pos, hit = false;
+    hunks.forEach(h => {
+      if (h.e <= pos || h.s >= end || (h.s === h.e && (h.s <= pos || h.s >= end))) return;   // 在这段文字之外（含紧贴两端的插入）
+      const s = Math.max(h.s, pos), e = Math.min(h.e, end);
+      out += a.slice(cur, s) + (h.s >= pos ? h.to : '');
+      cur = e; hit = true;
+    });
+    return hit ? out + a.slice(cur, end) : null;
+  }
+  async function editChatText(mid, oldText, newText, dup) {
+    const norm = s => String(s == null ? '' : s).replace(/\r\n?/g, '\n');
+    const a = norm(oldText), b = norm(newText);
+    if (a === b) return { ok: false, same: true };
+    const stc = stContext();
+    const msg = stc && Array.isArray(stc.chat) ? stc.chat[Number(mid)] : null;
+    if (!msg || typeof msg.mes !== 'string') return { ok: false, why: '未找到这条消息（可能不在当前聊天里）' };
+    const out = swapChanged(norm(msg.mes), a, b, dup);
+    if (out == null) console.warn('[书摘] 改原文：未定位到', { mid, raw: norm(msg.mes).length, old: a.slice(0, 40), hunks: diffHunks(a, b).map(h => [h.s, h.e, a.slice(Math.max(0, h.s - 6), h.e + 6)]) });
+    if (out == null) return { ok: false, why: '未能在这条消息的原文里定位到改动的文字（原文在该处可能含格式符号），聊天记录未修改' };
+    msg.mes = out;
+    if (Array.isArray(msg.swipes) && msg.swipe_id != null && typeof msg.swipes[msg.swipe_id] === 'string') msg.swipes[msg.swipe_id] = out;
+    // 同一楼里文字受影响的划线：把记录里的文字一并改掉，否则改完就对不上位置
+    try {
+      const ctx = getStContext();
+      const items = ((loadNotes()[ctx.charKey] || {}).items || []).filter(it => it && it.type !== 'fav' && String(it.msgId) === String(mid) && (!it.chatId || !ctx.chatId || it.chatId === ctx.chatId));
+      const hunks = diffHunks(a, b);
+      items.forEach(it => {
+        const patch = {};
+        if (Array.isArray(it.segments) && it.segments.length) {
+          const segs = it.segments.map(sg => { const r = typeof sg === 'string' ? remapPiece(sg, a, hunks) : null; return r == null ? sg : r; });
+          if (segs.some((sg, i) => sg !== it.segments[i])) patch.segments = segs;
+        }
+        // 笔记文字被单独改过（edited）的不动；多段的划线逐行处理
+        if (!it.edited) {
+          const lines = norm(it.text).split('\n');
+          const next = lines.map(ln => { const r = remapPiece(ln.trim(), a, hunks); return r == null ? ln : r; });
+          if (next.some((ln, i) => ln !== lines[i])) patch.text = next.join('\n');
+        }
+        if (Object.keys(patch).length) updateNote(ctx.charKey, it.id, patch);
+      });
+    } catch (e) { console.warn('[书摘] 同步划线记录失败', e); }
+    try { if (typeof stc.updateMessageBlock === 'function') stc.updateMessageBlock(Number(mid), msg); } catch (e) { console.warn('[书摘] 刷新消息失败', e); }
+    try { if (typeof stc.saveChat === 'function') await stc.saveChat(); } catch (e) { return { ok: false, why: '聊天记录保存失败：' + errBrief(e) }; }
+    setTimeout(() => { try { restoreHighlights(); } catch (e) {} }, 60);
+    return { ok: true };
+  }
+  async function confirmChatEdit() {
+    if (settings.chatEditWarned) return true;
+    const r = await beConfirm({ title: '修改聊天原文', text: '保存后会直接修改这条消息在聊天记录中的文字，书摘内无法撤销。', okText: '继续', remember: '以后不再提示' });
+    if (r.ok && r.remember) { settings.chatEditWarned = true; saveSettings(settings); }
+    return r.ok;
+  }
+  // 小铅笔：编辑聊天里这一段的文字。node 是这一段里的任意节点；range（可空）用来把光标放到选中 / 划线的位置
+  async function openChatParaEdit(node, range) {
+    const el = node && (node.nodeType === 1 ? node : node.parentElement);
+    const mesText = el && el.closest ? el.closest('#chat .mes_text') : null;
+    const mes = mesText && mesText.closest('.mes');
+    if (!mes) { toast('只能修改聊天消息里的文字', 'info'); return; }
+    let block = el;
+    while (block && block !== mesText && !/^(P|LI|BLOCKQUOTE|H[1-6]|PRE|TD|DIV)$/.test(block.tagName)) block = block.parentElement;
+    if (!block) block = mesText;
+    const oldText = String(block.innerText || block.textContent || '').replace(/\r\n?/g, '\n').trim();
+    if (!oldText) { toast('这一段没有可修改的文字', 'info'); return; }
+    let caret = 0;
+    try {
+      const r = mainDoc.createRange();
+      r.selectNodeContents(block);
+      if (range) r.setEnd(range.startContainer, range.startOffset); else r.setEndBefore(el);
+      caret = Math.min(oldText.length, r.toString().replace(/^\s+/, '').length);
+    } catch (e) {}
+    if (!(await confirmChatEdit())) return;
+    const mid = mes.getAttribute('mesid');
+    const p = beForm({ title: '修改原文', okText: '保存', fields: [{ key: 'text', label: `第 ${mid} 楼 · 这一段的内容`, type: 'area', value: oldText,
+      hint: '只替换这一段里改动的文字，原文中的格式符号保持不变。保存后写入聊天记录。' }] });
+    setTimeout(() => {
+      const ta = mainDoc.querySelector('#be-confirm-mask textarea[data-k="text"]');
+      if (!ta) return;
+      ta.classList.add('be-para-edit');
+      try { ta.focus(); ta.setSelectionRange(caret, caret); } catch (e) {}
+    }, 60);
+    const res = await p;
+    if (!res.ok) return;
+    // 同一条消息里文字完全相同的段落：记下这是第几段
+    const same = Array.from(mesText.querySelectorAll(block.tagName)).filter(x => String(x.innerText || x.textContent || '').replace(/\r\n?/g, '\n').trim() === oldText);
+    const r = await editChatText(mid, oldText, res.values.text, same.length > 1 && same.includes(block) ? { nth: same.indexOf(block), total: same.length } : null);
+    if (r.ok) toast('已修改聊天原文', 'success');
+    else if (!r.same) toast(r.why || '修改失败', 'error', 8000);
+  }
+  // 书摘界面里改过正文：按设置询问 / 保存 / 不保存。只对从某条笔记打开的书摘有效
+  async function maybeSaveQuoteEdit() {
+    const id = _modalNoteId, orig = _modalOrigText;
+    const now = String(lastText || '').trim();
+    if (!id || !now || now === String(orig || '').trim()) return;
+    const note = findNoteById(id);
+    if (!note) return;
+    let mode = settings.editSaveMode || 'ask';
+    if (mode === 'ask') {
+      const toChat = settings.editSaveTarget === 'chat';
+      const r = await beConfirm({ title: '正文已修改', text: toChat ? '是否保存修改？保存后这条笔记和聊天原文都会改成现在的文字。' : '是否把修改保存到这条笔记？不保存则只用于这一次导出。聊天原文和划线位置不受影响。',
+        okText: '保存', cancelText: '只用这一次', remember: '以后默认这个选项，不再询问', rememberAny: true });
+      if (r.dismissed) return;
+      mode = r.ok ? 'save' : 'once';
+      if (r.remember) { settings.editSaveMode = mode; saveSettings(settings); }
+    }
+    if (mode !== 'save') return;
+    _modalOrigText = now;
+    if (settings.editSaveTarget === 'chat' && note.msgId != null) {
+      const ctx = getStContext();
+      const sameChat = (!note.chatId || note.chatId === ctx.chatId) && note.charKey === ctx.charKey;
+      if (sameChat && (await confirmChatEdit())) {
+        const r = await editChatText(note.msgId, orig, now);
+        if (r.ok) { updateNote(note.charKey, id, { text: now }); toast('已保存到笔记和聊天原文', 'success'); return; }
+        toast((r.why || '聊天原文未修改') + '；已只保存到笔记', 'info', 8000);
+      } else if (!sameChat) toast('这条笔记不属于当前打开的聊天，已只保存到笔记', 'info', 6000);
+    }
+    // 只改笔记：聊天里的划线仍按原文定位（原文留在 segments 里），笔记显示改后的文字
+    const keep = Array.isArray(note.segments) && note.segments.length ? note.segments : String(note.text || '').split(/\r?\n+/).map(x => x.trim()).filter(Boolean);
+    updateNote(note.charKey, id, { text: now, segments: keep, edited: true });
+    if (settings.editSaveTarget !== 'chat') toast('已保存到笔记', 'success');
+    try { if (panelView === 'char' && mainDoc.getElementById('be-panel')?.classList.contains('open')) fillCharNotes(); } catch (e) {}
   }
 
   // 预热（modal 打开时立刻做）：拉 lib、等字体、把头像转 data URL
@@ -9923,6 +10216,9 @@ $(() => {
   }
   function clearWarmup() { _saveWarmup = null; }
   function closeModal() {
+    // 编辑过正文还没处理：关闭时按设置询问 / 保存（先取走状态，下面会清空）
+    if (_quoteEditT) { try { const q = mainDoc.querySelector('#be-card .be-quote'); if (q) lastText = q.innerText || q.textContent || lastText; } catch (e) {} }
+    if (_modalNoteId) { maybeSaveQuoteEdit().catch(e => console.warn('[书摘] 保存修改失败', e)); }
     mainDoc.getElementById('be-mask')?.classList.remove('open');
     layClearOnceImgs();
     _apiSourceOverride = null;
@@ -9930,6 +10226,7 @@ $(() => {
     currentThoughtText = '';
     currentRichText = '';
     currentEditable = false;
+    _modalNoteId = '';
     hideCardHlBar();
     closeCardHlPop();
     closeSlotChooser();
@@ -11480,6 +11777,8 @@ $(() => {
     openPanel('notes');
   }
 
+  let _palEdit = null;   // 设置里正在编辑的自定义色系 id
+  function applyMesMenuPanel() { try { mainDoc.body.classList.toggle('be-mes-panel', !!settings.mesMenuPanel); } catch (e) {} }
   function applyMotionStyle() { try { mainDoc.body.classList.toggle('be-mot-soft', settings.motionStyle === 'soft'); } catch (e) {} }
   // 换内容 + 切换动画。
   // slide：旧内容拍一份快照，和新内容一起整页平移（旧的滑出、新的滑入），300ms 减速；
@@ -13436,20 +13735,40 @@ $(() => {
           ${toggleHtml('be-strip', !!settings.stripStyle)}
         </div>
         ${hint('划线工具条的颜色列表另有两项：「自适应」跟随主题色；「透明」保留划线记录、不显示线条。')}
+        <div class="be-row">
+          <label style="flex:1;">工具条隐藏「自适应」和「透明」</label>
+          ${toggleHtml('be-hl-hideac', !!settings.hlHideAutoClear)}
+        </div>
+        <div class="be-row">
+          <label style="flex:1;">工具条左侧露出的样式数</label>
+          <span class="be-pal-split"><input type="range" id="be-hl-split" min="1" max="6" step="1" value="${Math.min(6, Math.max(1, Number(settings.hlBarSplit) || 3))}"><b id="be-hl-split-v">${Math.min(6, Math.max(1, Number(settings.hlBarSplit) || 3))}</b></span>
+        </div>
+        ${hint('点划线弹出的工具条第二排：左侧是划线样式，右侧是颜色，两侧都可以横向滑动。这里设置左侧露出几个样式，其余宽度留给颜色。')}
       </div>
 
       <div class="be-sec">
-        <h4>划线色系（筛选/工具栏的 5 色）</h4>
-        <div class="be-palette-grid">
-          ${Object.entries(PALETTE_SCHEMES).map(([k, v]) => `
-            <div class="be-palette-card ${settings.palette===k?'active':''}" data-k="${k}">
-              <div class="be-palette-name">${v.name}</div>
-              <div class="be-palette-row">
-                ${v.colors.map(c => `<span class="be-palette-dot" style="background:${c};"></span>`).join('')}
+        <div class="be-src-label-row"><h4 style="margin:0;">划线色系</h4><button type="button" class="be-mini-btn" id="be-pal-add">新建色系</button></div>
+        <div class="be-pal-list">
+          ${Object.entries(PALETTE_SCHEMES).map(([k, v]) => ({ k, name: v.name, colors: v.colors })).concat(customPaletteList().map(p => ({ k: 'cp-' + p.id, id: p.id, name: p.name || '自定义', colors: p.colors }))).map(p => `
+            <div class="be-pal-item ${settings.palette===p.k?'active':''} ${p.id && _palEdit===p.id ? 'editing' : ''}" data-k="${escapeHtml(p.k)}">
+              <div class="be-pal-row">
+                <span class="be-pal-name">${escapeHtml(p.name)}</span>
+                <span class="be-pal-dots">${p.colors.map(c => `<span class="be-palette-dot" style="background:${escapeHtml(c)};"></span>`).join('')}</span>
+                ${p.id ? `<button type="button" class="be-mini-btn be-pal-edit" data-id="${escapeHtml(p.id)}">${_palEdit===p.id ? '完成' : '编辑'}</button>` : ''}
               </div>
+              ${p.id && _palEdit===p.id ? `
+              <div class="be-pal-editor" data-id="${escapeHtml(p.id)}">
+                <input type="text" class="be-pal-rename" maxlength="12" value="${escapeHtml(p.name)}" placeholder="色系名称">
+                <div class="be-pal-chips">
+                  ${p.colors.map((c, i) => `<span class="be-pal-chip" style="background:${escapeHtml(c)};"><input type="color" value="${escapeHtml(c)}" data-i="${i}" title="更换颜色"><button type="button" class="be-pal-rm" data-i="${i}" title="移除这个颜色" aria-label="移除这个颜色">×</button></span>`).join('')}
+                  <span class="be-pal-chip be-pal-plus" title="添加颜色"><input type="color" value="#95b6d6" data-i="new"></span>
+                </div>
+                <button type="button" class="be-mini-btn be-pal-del">删除色系</button>
+              </div>` : ''}
             </div>
           `).join('')}
         </div>
+        ${hint('色系决定划线工具条和筛选里列出的颜色。「新建色系」以当前色系为起点；颜色数量不限，较多时横向滑动。')}
       </div>
 
       <div class="be-sec">
@@ -13462,6 +13781,31 @@ $(() => {
       </div>
 
       <div class="be-sec">
+        <h4>修改文字</h4>
+        <div class="be-row">
+          <label style="flex:1;">工具条显示「改原文」</label>
+          ${toggleHtml('be-chatedit', !!settings.chatEditBtn)}
+        </div>
+        ${hint('选中文字或点划线弹出的工具条上多一个「改原文」，可直接修改聊天里这一段的文字，保存后写入聊天记录。')}
+        <div class="be-row" style="margin-top:8px;"><label style="flex:1;">书摘界面里编辑正文后</label></div>
+        <div class="be-row">
+          <div class="be-radio-group" id="be-editsave-mode" style="width:100%;">
+            ${[['ask', '每次询问'], ['save', '保存'], ['once', '只用这一次']].map(([v, n]) => `<button type="button" class="be-radio-opt ${(settings.editSaveMode || 'ask') === v ? 'active' : ''}" data-v="${v}">${n}</button>`).join('')}
+          </div>
+        </div>
+        <div class="be-row" style="margin-top:8px;"><label style="flex:1;">保存到</label></div>
+        <div class="be-row">
+          <div class="be-radio-group" id="be-editsave-target" style="width:100%;">
+            ${[['note', '只改笔记'], ['chat', '笔记和聊天原文']].map(([v, n]) => `<button type="button" class="be-radio-opt ${(settings.editSaveTarget || 'note') === v ? 'active' : ''}" data-v="${v}">${n}</button>`).join('')}
+          </div>
+        </div>
+        ${hint('「只改笔记」：笔记显示修改后的文字，聊天原文不变，划线位置和跳转不受影响。「笔记和聊天原文」：同时修改聊天记录中的文字。仅对从笔记或划线打开的书摘有效。')}
+        <h4>聊天界面</h4>
+        <div class="be-row">
+          <label style="flex:1;">消息「…」的按钮显示为浮动面板</label>
+          ${toggleHtml('be-mespanel', !!settings.mesMenuPanel)}
+        </div>
+        ${hint('打开后，点消息右上角「…」展开的按钮显示在一个面板里并自动换行，按钮较多时不会被裁掉。酒馆开启「展开消息操作」时不生效。')}
         <h4>划线合并</h4>
         <div class="be-row">
           <label style="flex:1;">把不连续的几句话拼成一条书摘</label>
@@ -13754,12 +14098,56 @@ $(() => {
         deleteCustomFont(fid);
       });
     });
-    body.querySelectorAll('.be-palette-card').forEach(el => {
-      el.addEventListener('click', () => {
-        settings.palette = el.getAttribute('data-k');
+    body.querySelectorAll('.be-pal-item > .be-pal-row').forEach(row => {
+      row.addEventListener('click', (e) => {
+        if (e.target.closest('.be-pal-edit')) return;
+        settings.palette = row.parentNode.getAttribute('data-k');
         saveSettings(settings);
         renderSettings();
       });
+    });
+    body.querySelector('#be-pal-add')?.addEventListener('click', () => {
+      if (!Array.isArray(settings.customPalettes)) settings.customPalettes = [];
+      const id = Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
+      settings.customPalettes.push({ id, name: '自定义 ' + (settings.customPalettes.length + 1), colors: getPaletteColors().slice() });
+      settings.palette = 'cp-' + id;
+      _palEdit = id;
+      saveSettings(settings);
+      renderSettings();
+    });
+    body.querySelectorAll('.be-pal-edit').forEach(b => b.addEventListener('click', () => {
+      const id = b.getAttribute('data-id');
+      _palEdit = _palEdit === id ? null : id;
+      renderSettings();
+    }));
+    body.querySelectorAll('.be-pal-editor').forEach(ed => {
+      const pal = customPaletteList().find(p => p.id === ed.getAttribute('data-id'));
+      if (!pal) return;
+      const commit = () => { saveSettings(settings); renderSettings(); };
+      ed.querySelector('.be-pal-rename').addEventListener('change', e => { pal.name = e.target.value.trim().slice(0, 12) || '自定义'; commit(); });
+      ed.querySelectorAll('input[type=color]').forEach(inp => inp.addEventListener('change', () => {
+        const i = inp.getAttribute('data-i');
+        if (i === 'new') pal.colors.push(inp.value.toLowerCase()); else pal.colors[Number(i)] = inp.value.toLowerCase();
+        commit();
+      }));
+      ed.querySelectorAll('.be-pal-rm').forEach(b => b.addEventListener('click', () => {
+        if (pal.colors.length <= 1) { toast('色系至少保留一个颜色', 'info'); return; }
+        pal.colors.splice(Number(b.getAttribute('data-i')), 1);
+        commit();
+      }));
+      ed.querySelector('.be-pal-del').addEventListener('click', async () => {
+        if (!(await beConfirm({ text: `删除色系「${pal.name || '自定义'}」？已有划线的颜色不受影响。`, okText: '删除' })).ok) return;
+        settings.customPalettes = customPaletteList().filter(p => p !== pal);
+        if (settings.palette === 'cp-' + pal.id) settings.palette = 'morandi';
+        _palEdit = null;
+        commit();
+      });
+    });
+    body.querySelector('#be-hl-hideac')?.addEventListener('change', e => { settings.hlHideAutoClear = e.target.checked; saveSettings(settings); });
+    body.querySelector('#be-hl-split')?.addEventListener('input', e => {
+      settings.hlBarSplit = Number(e.target.value) || 3;
+      const v = body.querySelector('#be-hl-split-v'); if (v) v.textContent = settings.hlBarSplit;
+      saveSettings(settings);
     });
     body.querySelector('#be-hlc-add')?.addEventListener('click', async () => { if (await editStyleSnippet('hl')) renderSettings(); });
     body.querySelector('#be-hls-manage')?.addEventListener('click', () => { _hlManage = !_hlManage; renderSettings(); });
@@ -14101,6 +14489,19 @@ $(() => {
       saveSettings(settings);
       refreshCard();
     });
+    body.querySelector('#be-chatedit')?.addEventListener('change', e => { settings.chatEditBtn = e.target.checked; saveSettings(settings); });
+    [['be-editsave-mode', 'editSaveMode'], ['be-editsave-target', 'editSaveTarget']].forEach(([gid, key]) => {
+      body.querySelectorAll(`#${gid} .be-radio-opt`).forEach(btn => btn.addEventListener('click', () => {
+        settings[key] = btn.getAttribute('data-v');
+        saveSettings(settings);
+        body.querySelectorAll(`#${gid} .be-radio-opt`).forEach(b => b.classList.toggle('active', b === btn));
+      }));
+    });
+    body.querySelector('#be-mespanel')?.addEventListener('change', e => {
+      settings.mesMenuPanel = e.target.checked;
+      saveSettings(settings);
+      applyMesMenuPanel();
+    });
     body.querySelector('#be-noindent')?.addEventListener('change', e => {
       settings.noQuoteIndent = e.target.checked;
       saveSettings(settings);
@@ -14374,7 +14775,7 @@ $(() => {
       const x = 1 - Math.exp(-z * w0 * t) * (Math.cos(wd * t) + (z * w0 / wd) * Math.sin(wd * t));
       pts.push(i === N ? 1 : +x.toFixed(4));
     }
-    return (_springCache[key] = { easing: `linear(${pts.join(', ')})`, dur: Math.round(dur * 1000) });
+    return (_springCache[key] = { easing: `linear(${pts.join(', ')})`, dur: Math.round(dur * 1000), pts });
   }
   // 元素相对面板内容区左上角的位置（酒馆给页面加了缩放时按比例换算）
   function ctRect(panel, el) {
@@ -14793,7 +15194,7 @@ $(() => {
               ${charMergeMode ? `<div class="be-merge-check"${canPick ? '' : ' style="visibility:hidden"'}>${picked ? mergeBasketOrder(it.id) : ''}</div>` : ''}
               <div class="be-note-icon ${isFav ? 'is-fav' : (hasThought ? 'is-thought' : 'is-line')}">${iconInner}</div>
               <div class="be-note-body">
-                ${isFav ? `<div class="be-note-merged-tag">收藏的回复</div>` : ''}
+                ${isFav ? `<div class="be-note-merged-tag">${it.fromUser ? '收藏的用户消息' : '收藏的回复'}</div>` : ''}
                 ${it.merged ? `<div class="be-note-merged-tag">合并 · ${it.mergedCount || ''} 段</div>` : ''}
                 ${ths.length ? `<div class="be-note-thought-text">${escapeHtml(ths[0].text)}</div>` : ''}
                 <div class="be-note-quote ${ths.length ? '' : 'plain'} ${_noteOpen.has(it.id) ? 'open' : ''}" data-fold="${it.id}"><div class="be-note-qt">${escapeHtml(noteParas(it.text).join('\n'))}</div></div>
@@ -14849,7 +15250,7 @@ $(() => {
         if (!el) return;
         const id = el.getAttribute('data-id');
         if (charMergeMode) {
-          if (el.hasAttribute('data-fav')) { toast('收藏的回复不参与合并', 'info'); return; }
+          if (el.hasAttribute('data-fav')) { toast('收藏的消息不参与合并', 'info'); return; }
           if (isInMergeBasket(id)) {
             removeFromMergeBasket('note:' + id);
           } else {
@@ -14872,7 +15273,14 @@ $(() => {
     memphis:   { name: '孟菲斯',   colors: ['#ff6b9d', '#9b5fe0', '#ffc347', '#3acfa0', '#3aa8d8'] },
     matisse:   { name: '马蒂斯',   colors: ['#b94c44', '#d4a13e', '#e88a52', '#3c8d6b', '#1b5e7e'] }
   };
+  function customPaletteList() { return (Array.isArray(settings.customPalettes) ? settings.customPalettes : []).filter(p => p && p.id && Array.isArray(p.colors)); }
   function getPaletteColors() {
+    const key = String(settings.palette || '');
+    if (key.startsWith('cp-')) {
+      const cp = customPaletteList().find(p => 'cp-' + p.id === key);
+      const cols = cp ? cp.colors.filter(c => /^#[0-9a-f]{6}$/i.test(c)) : [];
+      if (cols.length) return cols;
+    }
     const p = PALETTE_SCHEMES[settings.palette] || PALETTE_SCHEMES.morandi;
     return p.colors;
   }
@@ -14898,7 +15306,7 @@ $(() => {
         <div class="be-filter-kinds">
           <button class="be-filter-kind ${kind==='highlight'?'active':''}" data-k="highlight">划线</button>
           <button class="be-filter-kind ${kind==='thought'?'active':''}" data-k="thought">想法</button>
-          <button class="be-filter-kind ${kind==='fav'?'active':''}" data-k="fav">收藏的回复</button>
+          <button class="be-filter-kind ${kind==='fav'?'active':''}" data-k="fav">收藏</button>
         </div>
         <div class="be-filter-block">
           <div class="be-filter-label">划线类型</div>
@@ -18760,6 +19168,7 @@ $(() => {
       mainDoc.getElementById(id)?.remove();
     });
     mainDoc.querySelectorAll('.be-fav-btn').forEach(n => n.remove());
+    try { mainDoc.body.classList.remove('be-mes-panel'); } catch (e) {}
   });
 
   // ---------- 官方对外接口 window.BookExcerpt ----------
@@ -19154,6 +19563,7 @@ $(() => {
     if (mainWin.requestIdleCallback) mainWin.requestIdleCallback(go, { timeout: 4000 }); else go();
   }, 4000);
   applyMotionStyle();
+  applyMesMenuPanel();
   // 应用「有想法划线提升明度」class
   if (settings.thoughtBoost) {
     try { mainDoc.body.classList.add('be-thought-boost'); } catch (e) {}
