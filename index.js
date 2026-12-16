@@ -85,6 +85,7 @@ $(() => {
     editSaveTarget: 'note',        // 保存到哪里：note 只改笔记 / chat 同时改聊天原文
     customPalettes: [],            // 自定义划线色系：[{id, name, colors:['#rrggbb', ...], auto, clear}]，settings.palette 取 'cp-<id>' 时生效；auto / clear 为 false 时工具条不列「自适应」/「透明」
     hlBarSplit: 3,                 // 点划线弹出的工具条第二排：左侧样式区露出几个样式（其余宽度给颜色）
+    favIcon: 'heart',              // 收藏按钮的样式：heart / star / ribbon / fold / folder / box
     mesMenuPanel: false,           // 消息「…」展开的按钮改为浮动面板（图标多时不被裁掉）
     noQuoteIndent: false,          // 书摘卡片正文取消首行缩进（段落顶格显示）
     keepItalic: false,             // 书摘卡片是否保留原文的斜体（酒馆把 *……* 渲染成的 em / i）
@@ -4935,7 +4936,11 @@ $(() => {
     }
     .be-pal-plus { display: inline-flex; align-items: center; justify-content: center; border-style: dashed; }
     .be-pal-plus::before { content: '+'; font-size: 16px; color: var(--be-panel-fg); opacity: 0.7; }
-    #be-confirm-mask textarea.be-para-edit { min-height: 0; max-height: 38vh; overflow-y: auto; resize: none; line-height: 1.7; }
+    #be-confirm-mask textarea.be-para-edit {
+      min-height: 0; overflow-y: auto; resize: none; line-height: 1.7; box-sizing: border-box;
+      padding: 10px 12px; border-radius: 10px;
+      border: 1px solid var(--be-panel-input-border); background: var(--be-panel-input-bg);
+    }
     .be-pal-split { display: inline-flex; align-items: center; gap: 8px; }
     .be-pal-split input[type=range] { width: 110px; accent-color: var(--be-accent); }
     .be-pal-split b { min-width: 1em; text-align: right; font-weight: 600; font-variant-numeric: tabular-nums; }
@@ -5686,7 +5691,17 @@ $(() => {
     }
     body.be-mes-panel:not(.expandMessageActions) .mes .mes_buttons .extraMesButtons > div:hover { opacity: 1; background: color-mix(in srgb, var(--SmartThemeBodyColor, #888) 12%, transparent); }
     /* 已收藏：用酒馆主题里引用文字的颜色，面板内外都生效 */
-    .mes .mes_buttons .extraMesButtons > .be-fav-btn.fa-solid { color: var(--SmartThemeQuoteColor, #e8a0a0) !important; opacity: 1 !important; }
+    .mes .mes_buttons .extraMesButtons > .be-fav-btn[aria-pressed="true"] { color: var(--SmartThemeQuoteColor, #e8a0a0) !important; opacity: 1 !important; }
+    /* 收藏按钮：自己画的图标（不用图标字体，美化给星形 / 心形换图不会影响到它） */
+    .be-fav-btn, .be-fav-pick { display: inline-flex; align-items: center; justify-content: center; }
+    .be-fav-btn svg, .be-fav-pick svg {
+      display: block; width: 1.2em; height: 1.2em; overflow: visible;
+      fill: none; stroke: currentColor; stroke-width: 1.9; stroke-linecap: round; stroke-linejoin: round;
+    }
+    .be-fav-btn .sy-fill, .be-fav-pick .sy-fill { fill: currentColor; stroke: none; transform-box: view-box; }
+    .be-fav-btn .sy-move { transform-box: fill-box; transform-origin: center; }
+    .be-fav-btn .sy-base { transform-box: fill-box; transform-origin: center bottom; }
+    .be-fav-pick svg { width: 18px; height: 18px; }
     body.be-mes-panel:not(.expandMessageActions) .mes .mes_buttons .extraMesButtons > div:active { background: color-mix(in srgb, var(--SmartThemeQuoteColor, #888) 32%, transparent); }
     .be-note-icon .be-icon-A {
       font-size: 14px; font-weight: 700;
@@ -8190,6 +8205,67 @@ $(() => {
     const m = (stContext()?.chat || [])[mesId];
     return m && Number.isInteger(m.swipe_id) ? m.swipe_id : 0;
   }
+  const FAV_TYPES = [['heart', '爱心'], ['star', '星星'], ['ribbon', '书签'], ['fold', '折角'], ['folder', '收藏夹'], ['box', '收藏盒']];
+  function favIcon(type) {
+    const STAR = 'M12 3.2l2.7 5.5 6.1.9-4.4 4.3 1 6-5.4-2.8-5.4 2.8 1-6L3.2 9.6l6.1-.9z';
+    const HEART = 'M12 20S3.5 15 3.5 9A4.5 4.5 0 0 1 12 7a4.5 4.5 0 0 1 8.5 2c0 6-8.5 11-8.5 11z';
+    const RIBBON = 'M6.5 3.5h11v17L12 16.5l-5.5 4z';
+    const SMALL_STAR = 'M12 9.6l.94 2.31 2.48.18-1.9 1.6.6 2.42L12 14.8l-2.12 1.31.6-2.42-1.9-1.6 2.48-.18z';
+    const SMALL_HEART = 'M12 11S7.5 8.4 7.5 5.3A2.4 2.4 0 0 1 12 4.2a2.4 2.4 0 0 1 4.5 1.1C16.5 8.4 12 11 12 11z';
+    const both = d => `<path d="${d}"/><path class="sy-fill" d="${d}"/>`;
+    // origin：填充层的缩放原点；rest：未收藏时填充层的大小
+    const icons = {
+      star: { origin: '12px 12px', rest: 0, body: both(STAR) },
+      heart: { origin: '12px 13px', rest: 0, body: both(HEART) },
+      ribbon: { origin: '12px 3.5px', rest: 0, body: both(RIBBON) },
+      fold: { origin: '19px 3px', rest: 0.38, body: '<rect x="5" y="3" width="14" height="18" rx="2"/><path d="M8.5 13.5h7M8.5 17h4.5"/><path class="sy-fill" d="M9.5 3H17a2 2 0 0 1 2 2v7.5z"/>' },
+      folder: { origin: '12px 13px', rest: 0, body: `<path class="sy-base" d="M3 7a2 2 0 0 1 2-2h4l2.5 2.5H19a2 2 0 0 1 2 2V17a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/><g class="sy-move" stroke-width="1.3">${both(SMALL_STAR)}</g>` },
+      box: { origin: '12px 7px', rest: 0, body: `<path class="sy-base" d="M4 13v5.5a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V13"/><g class="sy-move">${both(SMALL_HEART)}</g>` }
+    };
+    const t = icons[type] ? type : 'heart';
+    return { type: t, ...icons[t], html: `<svg viewBox="0 0 24 24" aria-hidden="true">${icons[t].body}</svg>` };
+  }
+  const favFillT = (type, v) => type === 'ribbon' ? `scale(1, ${Math.max(0, v)})` : `scale(${Math.max(0, v)})`;
+  // 按状态摆好（不带动效）
+  function favPose(btn, on) {
+    const ic = favIcon(btn.dataset.ft);
+    const fill = btn.querySelector('.sy-fill'), move = btn.querySelector('.sy-move');
+    if (fill) { fill.style.transformOrigin = ic.origin; fill.style.transform = favFillT(ic.type, on ? 1 : ic.rest); }
+    if (ic.type === 'box' && move) move.style.transform = `translateY(${on ? 6.5 : 0}px)`;
+  }
+  // 点击后的弹簧动效。damping 越小晃得越久，speed 越大弹得越快
+  function favPlay(btn, on) {
+    const ic = favIcon(btn.dataset.ft), type = ic.type;
+    const svg = btn.querySelector('svg'), fill = btn.querySelector('.sy-fill'), move = btn.querySelector('.sy-move'), base = btn.querySelector('.sy-base');
+    if (!svg || !fill || !srcGroupSpring()) return;
+    const spring = (el, to, damping, speed = 17, delay = 0) => {
+      if (!el) return;
+      try {
+        el.getAnimations().forEach(a => a.cancel());
+        el.style.transform = to(1);
+        const d = speed * Math.sqrt(1 - damping * damping);
+        const frames = Array.from({ length: 51 }, (_, i) => {
+          const t = (i / 50) * 0.9;
+          const p = i === 50 ? 1 : 1 - Math.exp(-damping * speed * t) * (Math.cos(d * t) + (damping * speed / d) * Math.sin(d * t));
+          return { transform: to(p) };
+        });
+        el.animate(frames, { duration: 900, delay, fill: 'backwards' });
+      } catch (e) {}
+    };
+    const mix = (a, b, p) => a + (b - a) * p;
+    spring(fill, p => favFillT(type, mix(on ? ic.rest : 1, on ? 1 : ic.rest, p)), on ? 0.38 : 0.8);
+    if (type === 'star') spring(svg, p => `rotate(${mix(on ? -72 : 36, 0, p)}deg) scale(${mix(0.7, 1, p)})`, on ? 0.35 : 0.7, 15);
+    else if (type === 'heart') spring(svg, p => `scale(${mix(on ? 1.35 : 0.85, 1, p)}, ${mix(on ? 0.65 : 0.85, 1, p)})`, on ? 0.25 : 0.7, 19);
+    else if (type === 'ribbon') spring(svg, p => `translateY(${mix(on ? -7 : 3, 0, p)}px)`, on ? 0.35 : 0.7);
+    else if (type === 'fold') spring(svg, p => `rotate(${mix(on ? 7 : -4, 0, p)}deg)`, on ? 0.3 : 0.7);
+    else if (type === 'folder') {
+      spring(move, p => `translateY(${mix(on ? -9 : 0, 0, p)}px) rotate(${mix(on ? -72 : 30, 0, p)}deg)`, on ? 0.4 : 0.7, 15);
+      spring(base, p => `scale(${mix(on ? 1.1 : 0.96, 1, p)}, ${mix(on ? 0.84 : 0.96, 1, p)})`, on ? 0.3 : 0.7, 18, on ? 110 : 0);
+    } else if (type === 'box') {
+      spring(move, p => `translateY(${mix(on ? 0 : 6.5, on ? 6.5 : 0, p)}px)`, on ? 0.38 : 0.6, 15);
+      if (on) spring(base, p => `scale(${mix(1.1, 1, p)}, ${mix(0.82, 1, p)})`, 0.3, 18, 110);
+    }
+  }
   function syncFavButtons() {
     const chatEl = mainDoc.getElementById('chat');
     if (!chatEl) return;
@@ -8204,19 +8280,20 @@ $(() => {
       if (btn && isStaleGen(btn)) { btn.remove(); btn = null; }   // 旧脚本实例留下的：监听器已失效
       if (!btn) {
         btn = stampGen(mainDoc.createElement('div'));
-        btn.className = 'mes_button be-fav-btn fa-regular fa-heart';
+        btn.className = 'mes_button be-fav-btn';
         btn.addEventListener('click', e => {
           e.stopPropagation();
           toggleFav(mes);
           const b2 = mes.querySelector('.be-fav-btn');
-          const sp = springEase(320, 13);
-          try { if (b2 && srcGroupSpring()) b2.animate([{ scale: 0.6 }, { scale: 1 }], { duration: sp.dur, easing: sp.easing }); } catch (err) {}
+          if (b2) favPlay(b2, b2.getAttribute('aria-pressed') === 'true');
         });
         box.appendChild(btn);
       }
       const mid = mes.getAttribute('mesid');
       const on = !!favOf(items, ctx.chatId, mid, favSwipeOf(mid));
-      if (btn.classList.contains('fa-solid') !== on) { btn.classList.toggle('fa-solid', on); btn.classList.toggle('fa-regular', !on); }
+      const ft = favIcon(settings.favIcon).type;
+      if (btn.dataset.ft !== ft) { btn.dataset.ft = ft; btn.innerHTML = favIcon(ft).html; btn.removeAttribute('aria-pressed'); }
+      if (btn.getAttribute('aria-pressed') !== String(on)) { btn.setAttribute('aria-pressed', String(on)); favPose(btn, on); }
       const title = on ? `取消收藏这条${what}（书摘）` : `收藏这条${what}（书摘）`;
       if (btn.title !== title) btn.title = title;
     });
@@ -10139,9 +10216,13 @@ $(() => {
       if (!ta) return;
       ta.classList.add('be-para-edit');
       // 高度跟着文字走，到上限后在框内滚动
-      const fit = () => { ta.style.height = 'auto'; ta.style.height = (ta.scrollHeight + 2) + 'px'; };
+      // 上限按屏幕高度的 38% 算成像素；打开动画期间和字体加载后再量几次，避免第一次量得偏小
+      const cap = Math.round((mainWin.innerHeight || 700) * 0.38);
+      const fit = () => { ta.style.height = 'auto'; ta.style.height = Math.min(cap, ta.scrollHeight + 2) + 'px'; };
+      ta.style.maxHeight = cap + 'px';
       ta.addEventListener('input', fit);
       fit();
+      [120, 400, 900].forEach(ms => setTimeout(() => { if (ta.isConnected) fit(); }, ms));
       try { ta.focus(); ta.setSelectionRange(caret, caret); } catch (e) {}
     }, 60);
     const res = await p;
@@ -11782,12 +11863,24 @@ $(() => {
   }
 
   let _palEdit = null;   // 设置里正在编辑的自定义色系 id
-  // 酒馆当前主题的自定义 CSS 里已经写过这排按钮（.extraMesButtons）时不套用面板：两套样式叠在一起会错位
+  // 当前美化自己已经把这排按钮做成了面板（脱离原来那一行，或自动换行）时不套用：两个面板叠在一起会错位。
+  // 美化只是改了按钮的颜色、图标之类的不算，照常套用。按美化的 CSS 内容缓存结果，换美化才重新判断
+  let _mesMenuThemeKey = null, _mesMenuThemeOwn = false;
   function themeStylesMesMenu() {
     try {
       const pu = (mainWin.SillyTavern && mainWin.SillyTavern.getContext && mainWin.SillyTavern.getContext().powerUserSettings) || {};
       const css = String(pu.custom_css || (mainDoc.getElementById('customCSS') || {}).value || '');
-      return /extraMesButtons/.test(css);
+      const key = css.length + ':' + css.slice(0, 64) + css.slice(-64);
+      if (key === _mesMenuThemeKey) return _mesMenuThemeOwn;
+      const el = mainDoc.querySelector('#chat .mes .extraMesButtons');
+      if (!el) return false;   // 还没有消息可量：先不缓存
+      const had = mainDoc.body.classList.contains('be-mes-panel');
+      mainDoc.body.classList.remove('be-mes-panel');
+      const cs = mainWin.getComputedStyle(el);
+      _mesMenuThemeOwn = /absolute|fixed/.test(cs.position) || /wrap/.test(cs.flexWrap);
+      if (had) mainDoc.body.classList.add('be-mes-panel');
+      _mesMenuThemeKey = key;
+      return _mesMenuThemeOwn;
     } catch (e) { return false; }
   }
   function applyMesMenuPanel() { try { mainDoc.body.classList.toggle('be-mes-panel', !!settings.mesMenuPanel && !themeStylesMesMenu()); } catch (e) {} }
@@ -13812,11 +13905,18 @@ $(() => {
         </div>
         ${hint('「只改笔记」：笔记显示修改后的文字，聊天原文不变，划线位置和跳转不受影响。「笔记和聊天原文」：同时修改聊天记录中的文字。仅对从笔记或划线打开的书摘有效。')}
         <h4>聊天界面</h4>
+        <div class="be-row"><label style="flex:1;">收藏按钮的样式</label></div>
+        <div class="be-row">
+          <div class="be-radio-group" id="be-favicon" style="width:100%;">
+            ${FAV_TYPES.map(([v, n]) => `<button type="button" class="be-radio-opt be-fav-pick ${favIcon(settings.favIcon).type === v ? 'active' : ''}" data-v="${v}" title="${n}" aria-label="${n}">${favIcon(v).html}</button>`).join('')}
+          </div>
+        </div>
+        ${hint('消息「…」里收藏按钮的图标，依次为：爱心、星星、书签、折角、收藏夹、收藏盒。已收藏时按酒馆主题的引用色显示。')}
         <div class="be-row">
           <label style="flex:1;">消息「…」的按钮显示为浮动面板</label>
           ${toggleHtml('be-mespanel', !!settings.mesMenuPanel)}
         </div>
-        ${hint('打开后，点消息右上角「…」展开的按钮显示在一个面板里并自动换行，按钮较多时不会被裁掉。酒馆开启「展开消息操作」，或当前美化已自带这排按钮的样式时不生效。')}
+        ${hint('打开后，点消息右上角「…」展开的按钮显示在一个面板里并自动换行，按钮较多时不会被裁掉。酒馆开启「展开消息操作」，或当前美化已把这排按钮做成面板时不生效。')}
         <h4>划线合并</h4>
         <div class="be-row">
           <label style="flex:1;">把不连续的几句话拼成一条书摘</label>
@@ -14514,6 +14614,16 @@ $(() => {
         saveSettings(settings);
         body.querySelectorAll(`#${gid} .be-radio-opt`).forEach(b => b.classList.toggle('active', b === btn));
       }));
+    });
+    body.querySelectorAll('#be-favicon .be-radio-opt').forEach(btn => {
+      const fill = btn.querySelector('.sy-fill');
+      if (fill) { const ic = favIcon(btn.getAttribute('data-v')); fill.style.transformOrigin = ic.origin; fill.style.transform = favFillT(ic.type, 1); }
+      btn.addEventListener('click', () => {
+        settings.favIcon = btn.getAttribute('data-v');
+        saveSettings(settings);
+        body.querySelectorAll('#be-favicon .be-radio-opt').forEach(b => b.classList.toggle('active', b === btn));
+        syncFavButtons();
+      });
     });
     body.querySelector('#be-mespanel')?.addEventListener('change', e => {
       settings.mesMenuPanel = e.target.checked;
