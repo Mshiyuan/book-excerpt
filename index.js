@@ -83,9 +83,8 @@ $(() => {
     chatEditWarned: false,         // 「修改聊天原文」的说明已确认过，不再提示
     editSaveMode: 'ask',           // 书摘界面里编辑正文后：ask 询问 / save 保存 / once 只用于这一次
     editSaveTarget: 'note',        // 保存到哪里：note 只改笔记 / chat 同时改聊天原文
-    customPalettes: [],            // 自定义划线色系：[{id, name, colors:['#rrggbb', ...]}]，settings.palette 取 'cp-<id>' 时生效
+    customPalettes: [],            // 自定义划线色系：[{id, name, colors:['#rrggbb', ...], auto, clear}]，settings.palette 取 'cp-<id>' 时生效；auto / clear 为 false 时工具条不列「自适应」/「透明」
     hlBarSplit: 3,                 // 点划线弹出的工具条第二排：左侧样式区露出几个样式（其余宽度给颜色）
-    hlHideAutoClear: false,        // 工具条颜色区隐藏「自适应」「透明」两项
     mesMenuPanel: false,           // 消息「…」展开的按钮改为浮动面板（图标多时不被裁掉）
     noQuoteIndent: false,          // 书摘卡片正文取消首行缩进（段落顶格显示）
     keepItalic: false,             // 书摘卡片是否保留原文的斜体（酒馆把 *……* 渲染成的 em / i）
@@ -2913,8 +2912,6 @@ $(() => {
     .be-highlight.style-none { border-bottom: none; background: none; }
     .be-chl-top { display: flex; align-items: center; gap: 4px; }
     .be-chl-top .be-chl-sts { display: flex; align-items: center; margin-left: auto; }
-    .be-hl-row1 button.be-hl-ico { flex: 0 0 auto; padding: 6px 8px; }
-    .be-hl-row1 button.be-hl-ico svg { display: block; width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
     .be-hl-row1 button.be-hl-st { padding: 0; }   /* 圆形样式按钮不吃第一行文字按钮的内边距，否则示意字母被挤窄 */
     .be-hl-st > .be-hl-sample { flex: 0 0 auto; }
     /* 卡片选区工具条上的文字图标（下划线/荧光笔/字色/加粗） */
@@ -4938,7 +4935,7 @@ $(() => {
     }
     .be-pal-plus { display: inline-flex; align-items: center; justify-content: center; border-style: dashed; }
     .be-pal-plus::before { content: '+'; font-size: 16px; color: var(--be-panel-fg); opacity: 0.7; }
-    #be-confirm-mask textarea.be-para-edit { min-height: 38vh; line-height: 1.7; }
+    #be-confirm-mask textarea.be-para-edit { min-height: 0; max-height: 38vh; overflow-y: auto; resize: none; line-height: 1.7; }
     .be-pal-split { display: inline-flex; align-items: center; gap: 8px; }
     .be-pal-split input[type=range] { width: 110px; accent-color: var(--be-accent); }
     .be-pal-split b { min-width: 1em; text-align: right; font-weight: 600; font-variant-numeric: tabular-nums; }
@@ -5673,22 +5670,23 @@ $(() => {
     body.be-mes-panel:not(.expandMessageActions) .mes:has(.extraMesButtons.visible) { z-index: 5; }
     body.be-mes-panel:not(.expandMessageActions) .mes .mes_buttons .extraMesButtons {
       position: absolute; top: calc(100% + 6px); right: 0; z-index: 50;
-      width: 226px; max-width: 78vw; box-sizing: border-box;   /* 5 列：36×5 + 6×4 + 11×2 */
-      flex-wrap: wrap; justify-content: flex-start; gap: 6px;
-      padding: 10px; margin: 0; overflow: visible;
-      border: 1px solid var(--SmartThemeBorderColor, rgba(128, 128, 128, 0.3)); border-radius: 12px;
+      width: 196px; max-width: 78vw; box-sizing: border-box;   /* 6 列：28×6 + 2×5 + 8×2 + 边框 2 */
+      flex-wrap: wrap; justify-content: flex-start; gap: 2px;
+      padding: 8px; margin: 0; overflow: visible;
+      border: 1px solid var(--SmartThemeBorderColor, rgba(128, 128, 128, 0.3)); border-radius: 10px;
       background: var(--SmartThemeBlurTintColor, #222);
       box-shadow: 0 8px 22px var(--SmartThemeShadowColor, rgba(0, 0, 0, 0.35));
       transition: opacity var(--animation-duration-2x, 0.2s);
     }
     body.be-mes-panel:not(.expandMessageActions) .mes .mes_buttons .extraMesButtons > div {
-      flex: 0 0 36px; width: 36px; height: 36px; box-sizing: border-box;
-      padding: 0; margin: 0; line-height: 36px; text-align: center; font-size: 15px;
-      border-radius: 9px; opacity: 0.85; filter: none;
+      flex: 0 0 28px; width: 28px; height: 28px; box-sizing: border-box;
+      padding: 0; margin: 0; line-height: 28px; text-align: center; font-size: 13px;
+      border-radius: 7px; opacity: 0.75; filter: none;
       color: var(--SmartThemeBodyColor);
-      background: color-mix(in srgb, var(--SmartThemeBodyColor, #888) 9%, transparent);
     }
-    body.be-mes-panel:not(.expandMessageActions) .mes .mes_buttons .extraMesButtons > div:hover { opacity: 1; background: color-mix(in srgb, var(--SmartThemeBodyColor, #888) 16%, transparent); }
+    body.be-mes-panel:not(.expandMessageActions) .mes .mes_buttons .extraMesButtons > div:hover { opacity: 1; background: color-mix(in srgb, var(--SmartThemeBodyColor, #888) 12%, transparent); }
+    /* 已收藏：用酒馆主题里引用文字的颜色，面板内外都生效 */
+    .mes .mes_buttons .extraMesButtons > .be-fav-btn.fa-solid { color: var(--SmartThemeQuoteColor, #e8a0a0) !important; opacity: 1 !important; }
     body.be-mes-panel:not(.expandMessageActions) .mes .mes_buttons .extraMesButtons > div:active { background: color-mix(in srgb, var(--SmartThemeQuoteColor, #888) 32%, transparent); }
     .be-note-icon .be-icon-A {
       font-size: 14px; font-weight: 700;
@@ -8195,6 +8193,7 @@ $(() => {
   function syncFavButtons() {
     const chatEl = mainDoc.getElementById('chat');
     if (!chatEl) return;
+    applyMesMenuPanel();   // 换了美化后重新判断要不要套用「…」面板
     const ctx = getStContext();
     const items = (loadNotes()[ctx.charKey] || {}).items || [];
     chatEl.querySelectorAll('.mes').forEach(mes => {
@@ -8205,8 +8204,14 @@ $(() => {
       if (btn && isStaleGen(btn)) { btn.remove(); btn = null; }   // 旧脚本实例留下的：监听器已失效
       if (!btn) {
         btn = stampGen(mainDoc.createElement('div'));
-        btn.className = 'mes_button be-fav-btn fa-regular fa-star';
-        btn.addEventListener('click', e => { e.stopPropagation(); toggleFav(mes); });
+        btn.className = 'mes_button be-fav-btn fa-regular fa-heart';
+        btn.addEventListener('click', e => {
+          e.stopPropagation();
+          toggleFav(mes);
+          const b2 = mes.querySelector('.be-fav-btn');
+          const sp = springEase(320, 13);
+          try { if (b2 && srcGroupSpring()) b2.animate([{ scale: 0.6 }, { scale: 1 }], { duration: sp.dur, easing: sp.easing }); } catch (err) {}
+        });
         box.appendChild(btn);
       }
       const mid = mes.getAttribute('mesid');
@@ -8557,7 +8562,6 @@ $(() => {
         <button data-act="thought">写想法</button>
         <button data-act="view">想法列表</button>
         <button data-act="excerpt">书摘</button>
-        ${settings.chatEditBtn ? `<button data-act="edit" class="be-hl-ico" title="改原文" aria-label="改原文">${ICONS.pencil}</button>` : ''}
         ${settings.mergeEnabled ? `<button data-act="merge" class="${isInMergeBasket(noteId) ? 'active' : ''}">${isInMergeBasket(noteId) ? '已加入合并' : '加入合并'}</button>` : ''}
       </div>
       <div class="be-hl-row2">
@@ -8566,8 +8570,8 @@ $(() => {
         </div>
         <span class="be-hl-divider"></span>
         <div class="be-hl-cols be-hl-row2-scroll">
-          ${settings.hlHideAutoClear && curColor !== 'auto' ? '' : `<button class="be-hl-col be-hl-col-auto ${curColor==='auto'?'active':''}" data-col="auto" title="自适应：跟随主题色">A</button>`}
-          ${settings.hlHideAutoClear && curColor !== 'transparent' ? '' : `<button class="be-hl-col be-hl-col-clear ${curColor==='transparent'?'active':''}" data-col="transparent" title="透明：保留划线记录，不显示线条"></button>`}
+          ${!paletteExtras().auto && curColor !== 'auto' ? '' : `<button class="be-hl-col be-hl-col-auto ${curColor==='auto'?'active':''}" data-col="auto" title="自适应：跟随主题色">A</button>`}
+          ${!paletteExtras().clear && curColor !== 'transparent' ? '' : `<button class="be-hl-col be-hl-col-clear ${curColor==='transparent'?'active':''}" data-col="transparent" title="透明：保留划线记录，不显示线条"></button>`}
           ${palette.map(c => `<button class="be-hl-col ${curColor===c.toLowerCase()?'active':''}" data-col="${c}" style="background:${c};"></button>`).join('')}
           <span class="be-hl-col rainbow ${ownColor ? 'active' : ''}" title="自选颜色" ${ownColor ? `style="background:${curColor};"` : ''}>
             <span class="be-hl-plus"></span>
@@ -8610,10 +8614,6 @@ $(() => {
           if (rc) _ctxOverride = rc;
           else useNoteCtx(fresh);
           openExcerptModal(fresh.text, { noteId: fresh.id, ...(fresh.rich ? { richText: fresh.rich } : {}) });
-        } else if (act === 'edit') {
-          const sp = mainDoc.querySelector(`#chat .be-highlight[data-be-id="${noteId}"]`);
-          closeHlBar();
-          openChatParaEdit(sp, null);
         } else if (act === 'merge') {
           // 不关闭工具条：允许连续点几条划线快速加入同一个篮子
           if (isInMergeBasket(noteId)) removeFromMergeBasket('note:' + noteId);
@@ -10138,6 +10138,10 @@ $(() => {
       const ta = mainDoc.querySelector('#be-confirm-mask textarea[data-k="text"]');
       if (!ta) return;
       ta.classList.add('be-para-edit');
+      // 高度跟着文字走，到上限后在框内滚动
+      const fit = () => { ta.style.height = 'auto'; ta.style.height = (ta.scrollHeight + 2) + 'px'; };
+      ta.addEventListener('input', fit);
+      fit();
       try { ta.focus(); ta.setSelectionRange(caret, caret); } catch (e) {}
     }, 60);
     const res = await p;
@@ -11778,7 +11782,15 @@ $(() => {
   }
 
   let _palEdit = null;   // 设置里正在编辑的自定义色系 id
-  function applyMesMenuPanel() { try { mainDoc.body.classList.toggle('be-mes-panel', !!settings.mesMenuPanel); } catch (e) {} }
+  // 酒馆当前主题的自定义 CSS 里已经写过这排按钮（.extraMesButtons）时不套用面板：两套样式叠在一起会错位
+  function themeStylesMesMenu() {
+    try {
+      const pu = (mainWin.SillyTavern && mainWin.SillyTavern.getContext && mainWin.SillyTavern.getContext().powerUserSettings) || {};
+      const css = String(pu.custom_css || (mainDoc.getElementById('customCSS') || {}).value || '');
+      return /extraMesButtons/.test(css);
+    } catch (e) { return false; }
+  }
+  function applyMesMenuPanel() { try { mainDoc.body.classList.toggle('be-mes-panel', !!settings.mesMenuPanel && !themeStylesMesMenu()); } catch (e) {} }
   function applyMotionStyle() { try { mainDoc.body.classList.toggle('be-mot-soft', settings.motionStyle === 'soft'); } catch (e) {} }
   // 换内容 + 切换动画。
   // slide：旧内容拍一份快照，和新内容一起整页平移（旧的滑出、新的滑入），300ms 减速；
@@ -13736,10 +13748,6 @@ $(() => {
         </div>
         ${hint('划线工具条的颜色列表另有两项：「自适应」跟随主题色；「透明」保留划线记录、不显示线条。')}
         <div class="be-row">
-          <label style="flex:1;">工具条隐藏「自适应」和「透明」</label>
-          ${toggleHtml('be-hl-hideac', !!settings.hlHideAutoClear)}
-        </div>
-        <div class="be-row">
           <label style="flex:1;">工具条左侧露出的样式数</label>
           <span class="be-pal-split"><input type="range" id="be-hl-split" min="1" max="6" step="1" value="${Math.min(6, Math.max(1, Number(settings.hlBarSplit) || 3))}"><b id="be-hl-split-v">${Math.min(6, Math.max(1, Number(settings.hlBarSplit) || 3))}</b></span>
         </div>
@@ -13759,10 +13767,13 @@ $(() => {
               ${p.id && _palEdit===p.id ? `
               <div class="be-pal-editor" data-id="${escapeHtml(p.id)}">
                 <input type="text" class="be-pal-rename" maxlength="12" value="${escapeHtml(p.name)}" placeholder="色系名称">
-                <div class="be-pal-chips">
-                  ${p.colors.map((c, i) => `<span class="be-pal-chip" style="background:${escapeHtml(c)};"><input type="color" value="${escapeHtml(c)}" data-i="${i}" title="更换颜色"><button type="button" class="be-pal-rm" data-i="${i}" title="移除这个颜色" aria-label="移除这个颜色">×</button></span>`).join('')}
+                <div class="be-pal-chips be-organizing">
+                  ${p.colors.map((c, i) => `<span class="be-pal-chip" data-drag="${i}" style="background:${escapeHtml(c)};"><input type="color" value="${escapeHtml(c)}" data-i="${i}" title="更换颜色"><button type="button" class="be-pal-rm" data-i="${i}" title="移除这个颜色" aria-label="移除这个颜色">×</button></span>`).join('')}
                   <span class="be-pal-chip be-pal-plus" title="添加颜色"><input type="color" value="#95b6d6" data-i="new"></span>
                 </div>
+                <div class="be-form-hint" style="margin:0;">点颜色更换，按住拖动调整顺序。</div>
+                <div class="be-row" style="width:100%;margin:0;"><label style="flex:1;">工具条列出「自适应」（跟随主题色）</label>${toggleHtml('be-pal-auto', p.auto !== false)}</div>
+                <div class="be-row" style="width:100%;margin:0;"><label style="flex:1;">工具条列出「透明」（不显示线条）</label>${toggleHtml('be-pal-clear', p.clear !== false)}</div>
                 <button type="button" class="be-mini-btn be-pal-del">删除色系</button>
               </div>` : ''}
             </div>
@@ -13783,10 +13794,10 @@ $(() => {
       <div class="be-sec">
         <h4>修改文字</h4>
         <div class="be-row">
-          <label style="flex:1;">工具条显示「改原文」</label>
+          <label style="flex:1;">选中文字的工具条显示「改原文」</label>
           ${toggleHtml('be-chatedit', !!settings.chatEditBtn)}
         </div>
-        ${hint('选中文字或点划线弹出的工具条上多一个「改原文」，可直接修改聊天里这一段的文字，保存后写入聊天记录。')}
+        ${hint('选中聊天里的文字后，弹出的工具条上多一个「改原文」，可直接修改这一段的文字，保存后写入聊天记录。')}
         <div class="be-row" style="margin-top:8px;"><label style="flex:1;">书摘界面里编辑正文后</label></div>
         <div class="be-row">
           <div class="be-radio-group" id="be-editsave-mode" style="width:100%;">
@@ -13805,7 +13816,7 @@ $(() => {
           <label style="flex:1;">消息「…」的按钮显示为浮动面板</label>
           ${toggleHtml('be-mespanel', !!settings.mesMenuPanel)}
         </div>
-        ${hint('打开后，点消息右上角「…」展开的按钮显示在一个面板里并自动换行，按钮较多时不会被裁掉。酒馆开启「展开消息操作」时不生效。')}
+        ${hint('打开后，点消息右上角「…」展开的按钮显示在一个面板里并自动换行，按钮较多时不会被裁掉。酒馆开启「展开消息操作」，或当前美化已自带这排按钮的样式时不生效。')}
         <h4>划线合并</h4>
         <div class="be-row">
           <label style="flex:1;">把不连续的几句话拼成一条书摘</label>
@@ -14109,7 +14120,7 @@ $(() => {
     body.querySelector('#be-pal-add')?.addEventListener('click', () => {
       if (!Array.isArray(settings.customPalettes)) settings.customPalettes = [];
       const id = Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
-      settings.customPalettes.push({ id, name: '自定义 ' + (settings.customPalettes.length + 1), colors: getPaletteColors().slice() });
+      settings.customPalettes.push({ id, name: '自定义 ' + (settings.customPalettes.length + 1), colors: getPaletteColors().slice(), auto: true, clear: true });
       settings.palette = 'cp-' + id;
       _palEdit = id;
       saveSettings(settings);
@@ -14130,6 +14141,14 @@ $(() => {
         if (i === 'new') pal.colors.push(inp.value.toLowerCase()); else pal.colors[Number(i)] = inp.value.toLowerCase();
         commit();
       }));
+      ed.querySelector('#be-pal-auto')?.addEventListener('change', e => { pal.auto = e.target.checked; saveSettings(settings); });
+      ed.querySelector('#be-pal-clear')?.addEventListener('change', e => { pal.clear = e.target.checked; saveSettings(settings); });
+      ed.querySelectorAll('.be-pal-rm').forEach(b => b.addEventListener('pointerdown', e => e.stopPropagation()));
+      bindGridDrag(ed.querySelector('.be-pal-chips'), () => {
+        const order = Array.from(ed.querySelectorAll('.be-pal-chip[data-drag]')).map(x => Number(x.getAttribute('data-drag')));
+        pal.colors = order.map(i => pal.colors[i]).filter(Boolean);
+        commit();
+      });
       ed.querySelectorAll('.be-pal-rm').forEach(b => b.addEventListener('click', () => {
         if (pal.colors.length <= 1) { toast('色系至少保留一个颜色', 'info'); return; }
         pal.colors.splice(Number(b.getAttribute('data-i')), 1);
@@ -14143,7 +14162,6 @@ $(() => {
         commit();
       });
     });
-    body.querySelector('#be-hl-hideac')?.addEventListener('change', e => { settings.hlHideAutoClear = e.target.checked; saveSettings(settings); });
     body.querySelector('#be-hl-split')?.addEventListener('input', e => {
       settings.hlBarSplit = Number(e.target.value) || 3;
       const v = body.querySelector('#be-hl-split-v'); if (v) v.textContent = settings.hlBarSplit;
@@ -15184,7 +15202,7 @@ $(() => {
           // 想法：FA fa-comment (\\f075)；划线：字母 A
           // 收藏的回复：星形
           const isFav = it.type === 'fav';
-          const iconInner = isFav ? `<i class="fa-solid fa-star"></i>` : (hasThought
+          const iconInner = isFav ? `<i class="fa-solid fa-heart"></i>` : (hasThought
             ? `<i class="fa-solid fa-comment be-fa-comment"></i>`
             : `<span class="be-icon-A">A</span>`);
           const canPick = charMergeMode && !isFav;      // 收藏的回复不参与合并
@@ -15274,6 +15292,12 @@ $(() => {
     matisse:   { name: '马蒂斯',   colors: ['#b94c44', '#d4a13e', '#e88a52', '#3c8d6b', '#1b5e7e'] }
   };
   function customPaletteList() { return (Array.isArray(settings.customPalettes) ? settings.customPalettes : []).filter(p => p && p.id && Array.isArray(p.colors)); }
+  // 当前色系是否在工具条里列出「自适应」「透明」：内置色系都列；自定义色系各自决定
+  function paletteExtras() {
+    const key = String(settings.palette || '');
+    const cp = key.startsWith('cp-') ? customPaletteList().find(p => 'cp-' + p.id === key) : null;
+    return { auto: !cp || cp.auto !== false, clear: !cp || cp.clear !== false };
+  }
   function getPaletteColors() {
     const key = String(settings.palette || '');
     if (key.startsWith('cp-')) {
