@@ -5502,6 +5502,11 @@ $(() => {
     /* 书摘界面弹入不带模糊滤镜：卡片很长时每帧要重画的面积大，部分美化下背景会闪（用户反馈） */
     @keyframes be-modal-in { from { opacity: 0; scale: var(--be-enter-s); translate: 0 var(--be-enter-y); } to { opacity: 1; scale: 1; translate: 0 0; } }
     #be-mask.open #be-modal { animation: be-modal-in var(--be-enter-dur) var(--be-enter-ease); }
+    /* 弹入带缩放的框：内容超出框高、可滚动时，里面的内容是单独一层；缩放每变一帧 Chromium 就按新比例把这一层重画一遍，
+       重画期间内容整块消失再出现（真机逐帧统计：文字像素在 0%～100% 之间来回跳约 30 帧，内容越多、美化越重越明显）。
+       will-change: transform 让这一层按 1 倍画好后整层缩放，不再重画 */
+    .be-import-tpl-mask.open > .be-import-tpl-box, #be-thought-mask.open #be-thought-box, #be-source-mask.open #be-source-box,
+    #be-viewer-mask.open #be-viewer, .be-lay-askbox, #be-mask.open #be-modal { will-change: transform; }
     /* 书摘面板打开不做动效：面板带背景模糊，对它做透明度动画时 Chromium 会先丢掉模糊、结束再补上；
        让内容淡入则会先出现一大块空的模糊面板（聊天页背后内容多时像闪一下）。所以直接显示。 */
     /* 底部面板 */
